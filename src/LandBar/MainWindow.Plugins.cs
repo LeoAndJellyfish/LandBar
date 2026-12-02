@@ -43,7 +43,11 @@ public partial class MainWindow
 
     private static void UpgradeGeminiExample(string pluginsDirectory, string examplesDirectory)
     {
-        const string originalHash = "7A30DB29984D2CE3D371AA6E0A698EC89FF4421DAA44E242D48F688BFF5E41D9";
+        string[] originalHashes =
+        [
+            "7A30DB29984D2CE3D371AA6E0A698EC89FF4421DAA44E242D48F688BFF5E41D9", // v0.8.0
+            "17E3909D4F56469A78C4C1A83C87BD9766CEF53CECD21192835B5E3F0F14F4D7", // v0.8.1
+        ];
         string relativePath = Path.Combine("gemini-balance", "plugin.py");
         string installed = Path.Combine(pluginsDirectory, relativePath);
         string bundled = Path.Combine(examplesDirectory, relativePath);
@@ -51,9 +55,10 @@ public partial class MainWindow
 
         try
         {
-            // Match the original v0.8.0 script, including copies with Windows line endings.
+            // Match unmodified v0.8.0 and v0.8.1 scripts, including copies with Windows line endings.
             string source = File.ReadAllText(installed).Replace("\r\n", "\n", StringComparison.Ordinal);
-            if (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))) != originalHash) return;
+            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
+            if (!originalHashes.Contains(hash, StringComparer.Ordinal)) return;
 
             string staging = installed + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try

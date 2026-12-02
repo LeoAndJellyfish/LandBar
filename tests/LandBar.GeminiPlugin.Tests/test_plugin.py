@@ -137,7 +137,7 @@ class GeminiPluginChecks(unittest.TestCase):
         self.assertIn("76%", page_text)
         self.assertIn("42%", page_text)
         self.assertNotIn("0%", page_text)
-        ring, page = PLUGIN.make_views(snapshot, now=1200)
+        ring, page = PLUGIN.make_views(snapshot, now=1000 + PLUGIN.STALE_SECONDS + 50)
         self.assertEqual(PLUGIN.MUTED, ring["root"]["color"])
         self.assertIn("额度数据已过期", texts(page["root"]))
         unknown, _ = PLUGIN.make_views(None, "请安装 Antigravity CLI")
@@ -262,6 +262,178 @@ sample.main()
             self.assertEqual("false", os.environ[key])
         self.assertEqual(0, code, errors)
         self.assertEqual(b"true", output.strip())
+
+    def test_offline_probe_failure_skips_cli_and_keeps_error_non_clearing(self):
+        calls = []
+
+        def runner(command, stop, timeout):
+            calls.append(command[1:])
+            if command[1:] == ["--version"]:
+                return 0, b"agy 1.5.18\n", b""
+            self.fail("CLI quota commands must not run when connectivity probe fails.")
+
+        def failing_probe(stop):
+            raise PLUGIN.QueryError("网络暂不可用，等待重连")
+
+        provider = PLUGIN.Antigravity(runner, lambda: Path(sys.executable), probe=failing_probe)
+        with self.assertRaises(PLUGIN.QueryError) as raised:
+            provider.fetch(threading.Event())
+        self.assertFalse(raised.exception.clear)
+        self.assertEqual([["--version"]], calls)
+
+    def test_probe_host_uses_http_proxy_tunnel_and_respects_no_proxy(self):
+        created = []
+
+        class FakeConnection:
+            def __init__(self, host, port, timeout=None, context=None):
+                self.host = host
+                self.port = port
+                self.tunnel = None
+                self.connected = False
+                self.closed = False
+                created.append(self)
+
+            def set_tunnel(self, host, port=None, headers=None):
+                self.tunnel = (host, port, headers)
+
+            def connect(self):
+                self.connected = True
+
+            def close(self):
+                self.closed = True
+
+        sockets = []
+
+        class FakeSocket:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def fake_create_connection(address, timeout=None):
+            sockets.append((address, timeout))
+            return FakeSocket()
+
+        with patch.object(PLUGIN.http.client, "HTTPSConnection", FakeConnection), \
+                patch.object(PLUGIN.socket, "create_connection", fake_create_connection):
+            PLUGIN.probe_host("oauth2.googleapis.com", {})
+            self.assertEqual(("oauth2.googleapis.com", 443, None),
+                             (created[-1].host, created[-1].port, created[-1].tunnel))
+            self.assertTrue(created[-1].connected and created[-1].closed)
+
+            PLUGIN.probe_host("oauth2.googleapis.com", {
+                "HTTPS_PROXY": "http://user%40a:p%3Ass@proxy.invalid:8443",
+                "NO_PROXY": "localhost,127.0.0.1",
+            })
+            self.assertEqual(("proxy.invalid", 8443), (created[-1].host, created[-1].port))
+            self.assertEqual("oauth2.googleapis.com", created[-1].tunnel[0])
+            self.assertEqual(443, created[-1].tunnel[1])
+            self.assertIn("Proxy-Authorization", created[-1].tunnel[2])
+            self.assertTrue(created[-1].connected and created[-1].closed)
+
+            PLUGIN.probe_host("oauth2.googleapis.com", {
+                "HTTPS_PROXY": "http://proxy.invalid:8443",
+                "NO_PROXY": ".googleapis.com",
+            })
+            self.assertEqual(("oauth2.googleapis.com", 443, None),
+                             (created[-1].host, created[-1].port, created[-1].tunnel))
+
+            PLUGIN.probe_host("oauth2.googleapis.com", {"HTTPS_PROXY": "socks5h://127.0.0.1:7890"})
+            self.assertEqual([(("127.0.0.1", 7890), PLUGIN.PROBE_TIMEOUT_SECONDS)], sockets)
+
+    def test_credits_cached_between_automatic_polls_and_refreshed_when_forced(self):
+        calls = []
+        credit_value = 10
+
+        def runner(command, stop, timeout):
+            calls.append(command[1:])
+            if command[1:] == ["--version"]:
+                return 0, b"agy 1.5.18\n", b""
+            if command[2] == "/usage":
+                return 0, envelope("usage", USAGE), b""
+            if command[2] == "/credits":
+                return 0, envelope("credits", {"remaining_credits": credit_value}), b""
+            self.fail(f"Unexpected command: {command}")
+
+        provider = PLUGIN.Antigravity(runner, lambda: Path(sys.executable), probe=lambda stop: None)
+        first = provider.fetch(threading.Event())
+        self.assertEqual("10", first.credits)
+        credit_value = 25
+        second = provider.fetch(threading.Event())
+        self.assertEqual("10", second.credits)
+        self.assertEqual(1, sum(1 for call in calls if "/credits" in call))
+        third = provider.fetch(threading.Event(), force=True)
+        self.assertEqual("25", third.credits)
+        self.assertEqual(2, sum(1 for call in calls if "/credits" in call))
+
+    def test_transient_failure_uses_exponential_backoff_and_manual_refresh_resets(self):
+        fixture = """
+import importlib.util, json, sys, time
+spec = importlib.util.spec_from_file_location('sample', sys.argv[1])
+sample = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sample)
+sample.POLL_SECONDS = .1
+sample.MIN_REFRESH_SECONDS = .05
+sample.RETRY_BASE_SECONDS = .35
+sample.RETRY_MAX_SECONDS = 1.4
+class BackoffFixture:
+    def __init__(self):
+        self.calls = 0
+    def fetch(self, stop, force=False):
+        self.calls += 1
+        sys.stderr.write(json.dumps({'call': self.calls, 't': time.monotonic(), 'force': force}) + '\\n')
+        sys.stderr.flush()
+        if self.calls in (1, 2, 3, 5, 6):
+            raise sample.QueryError('网络暂不可用，等待重连')
+        return sample.Snapshot((sample.Window('每周窗口', .42, None, None),), '0', time.time())
+sample.Antigravity = BackoffFixture
+sample.main()
+"""
+        with subprocess.Popen([sys.executable, "-c", fixture, str(SOURCE)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            lines = queue.Queue()
+            events = queue.Queue()
+            out_reader = threading.Thread(target=lambda: [lines.put(json.loads(line)) for line in process.stdout], daemon=True)
+            err_reader = threading.Thread(target=lambda: [events.put(json.loads(line)) for line in process.stderr], daemon=True)
+            out_reader.start()
+            err_reader.start()
+            try:
+                process.stdin.write(b'{"type":"hello","protocolVersion":1}\n')
+                process.stdin.flush()
+                c1 = events.get(timeout=5)
+                c2 = events.get(timeout=5)
+                c3 = events.get(timeout=5)
+                self.assertGreater(c3["t"] - c2["t"], c2["t"] - c1["t"])
+                process.stdin.write(b'{"type":"viewAction","viewId":"quota-page","actionId":"refresh"}\n')
+                process.stdin.flush()
+                c4 = events.get(timeout=5)
+                self.assertTrue(c4["force"])
+                c5 = events.get(timeout=5)
+                c6 = events.get(timeout=5)
+                self.assertLess(c6["t"] - c5["t"], 1.0)
+                process.stdin.write(b'{"type":"shutdown"}\n')
+                process.stdin.flush()
+                self.assertEqual(0, process.wait(timeout=5))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                out_reader.join(timeout=5)
+                err_reader.join(timeout=5)
+
+    def test_run_cli_aborts_early_when_interactive_auth_prompt_appears(self):
+        script = (
+            "import sys, time; "
+            "sys.stderr.write('Authentication required. Please visit the URL to log in:\\n"
+            "Waiting for authentication (timeout 60s)...\\n'); "
+            "sys.stderr.flush(); "
+            "time.sleep(30)"
+        )
+        start = time.monotonic()
+        with self.assertRaises(PLUGIN.QueryError) as raised:
+            PLUGIN.run_cli([sys.executable, "-c", script], threading.Event(), 20)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertTrue(raised.exception.clear)
 
 
 if __name__ == "__main__":

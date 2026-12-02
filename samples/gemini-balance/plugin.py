@@ -1,27 +1,38 @@
 #!/usr/bin/env python3
 """LandBar views backed by Antigravity's read-only CLI quota commands."""
 
+import base64
 from dataclasses import dataclass
 import datetime as dt
 from decimal import Decimal, InvalidOperation
+import http.client
+import inspect
 import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
-from urllib.request import getproxies
+from urllib.parse import unquote, urlparse
+from urllib.request import getproxies, proxy_bypass_environment
 
 
 HOST_LIMIT = 16 * 1024
 CLI_LIMIT = 128 * 1024
-POLL_SECONDS = 60
+POLL_SECONDS = 120
 MIN_REFRESH_SECONDS = 5
-STALE_SECONDS = 150
+STALE_SECONDS = 300
+CREDITS_TTL_SECONDS = 600
+RETRY_BASE_SECONDS = 15
+RETRY_MAX_SECONDS = 300
+PROBE_TIMEOUT_SECONDS = 4.0
+CONNECTIVITY_HOSTS = ("oauth2.googleapis.com", "daily-cloudcode-pa.googleapis.com")
 WINDOWS_PER_PAGE = 2
 MIN_AGY_VERSION = (1, 1, 11)
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -106,6 +117,82 @@ def login_error(diagnostic):
     return None
 
 
+def proxy_for_https(host, environment):
+    proxy_map = {}
+    for scheme, keys in (("http", ("HTTP_PROXY", "http_proxy")),
+                         ("https", ("HTTPS_PROXY", "https_proxy")),
+                         ("all", ("ALL_PROXY", "all_proxy")),
+                         ("no", ("NO_PROXY", "no_proxy"))):
+        for key in keys:
+            value = environment.get(key)
+            if isinstance(value, str) and value.strip():
+                proxy_map[scheme] = value.strip()
+                break
+    if proxy_bypass_environment(host, proxy_map):
+        return None
+    raw = proxy_map.get("https") or proxy_map.get("all")
+    if not raw:
+        return None
+    return urlparse(raw if "://" in raw else "http://" + raw)
+
+
+def probe_host(host, environment, timeout=PROBE_TIMEOUT_SECONDS):
+    proxy = proxy_for_https(host, environment)
+    context = ssl.create_default_context()
+    if proxy is None:
+        connection = http.client.HTTPSConnection(host, 443, timeout=timeout, context=context)
+        try:
+            connection.connect()
+        finally:
+            connection.close()
+        return
+    if not proxy.hostname:
+        raise OSError("Invalid proxy host")
+    scheme = proxy.scheme.lower()
+    if scheme in ("", "http"):
+        headers = {}
+        if proxy.username is not None:
+            credentials = f"{unquote(proxy.username)}:{unquote(proxy.password or '')}".encode("utf-8")
+            headers["Proxy-Authorization"] = "Basic " + base64.b64encode(credentials).decode("ascii")
+        connection = http.client.HTTPSConnection(proxy.hostname, proxy.port or 80, timeout=timeout, context=context)
+        connection.set_tunnel(host, 443, headers=headers or None)
+        try:
+            connection.connect()
+        finally:
+            connection.close()
+        return
+    port = proxy.port or (443 if scheme == "https" else 1080)
+    with socket.create_connection((proxy.hostname, port), timeout=timeout):
+        pass
+
+
+def check_connectivity(stop, environment=None, timeout=PROBE_TIMEOUT_SECONDS):
+    """Fail fast before running `agy --print`, which pops browser OAuth when silent auth fails."""
+    if stop.is_set():
+        raise Stopped()
+    env = cli_environment() if environment is None else environment
+    failures = [None] * len(CONNECTIVITY_HOSTS)
+
+    def probe_one(index, host):
+        try:
+            probe_host(host, env, timeout=timeout)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            failures[index] = error
+
+    workers = [threading.Thread(target=probe_one, args=(index, host), daemon=True)
+               for index, host in enumerate(CONNECTIVITY_HOSTS)]
+    for worker in workers:
+        worker.start()
+    deadline = time.monotonic() + timeout + 0.5
+    while any(worker.is_alive() for worker in workers):
+        if stop.wait(.05):
+            raise Stopped()
+        if time.monotonic() >= deadline:
+            raise QueryError("网络暂不可用，等待重连")
+    if any(failure is not None for failure in failures):
+        raise QueryError("网络暂不可用，等待重连")
+
+
 def run_cli(command, stop, timeout):
     """Collect a bounded response and reclaim the owned process on failure or stop."""
     if stop.is_set():
@@ -113,14 +200,20 @@ def run_cli(command, stop, timeout):
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, bufsize=0, env=cli_environment(), creationflags=HIDDEN) as process:
         output, errors = bytearray(), bytearray()
+        buffer_lock = threading.Lock()
 
         def read(pipe, buffer):
             try:
-                while len(buffer) <= CLI_LIMIT:
-                    chunk = pipe.read(min(8192, CLI_LIMIT + 1 - len(buffer)))
+                while True:
+                    with buffer_lock:
+                        remaining = CLI_LIMIT + 1 - len(buffer)
+                    if remaining <= 0:
+                        return
+                    chunk = pipe.read(min(8192, remaining))
                     if not chunk:
                         return
-                    buffer.extend(chunk)
+                    with buffer_lock:
+                        buffer.extend(chunk)
             except (OSError, ValueError):
                 pass
 
@@ -133,14 +226,26 @@ def run_cli(command, stop, timeout):
             while process.poll() is None or any(reader.is_alive() for reader in readers):
                 if stop.wait(.05):
                     raise Stopped()
-                if len(output) > CLI_LIMIT or len(errors) > CLI_LIMIT:
+                now = time.monotonic()
+                with buffer_lock:
+                    too_long = len(output) > CLI_LIMIT or len(errors) > CLI_LIMIT
+                    stderr_snapshot = bytes(errors)
+                    stdout_snapshot = bytes(output) if now >= deadline else b""
+                if too_long:
                     raise QueryError("Antigravity CLI 响应过长")
-                if time.monotonic() >= deadline:
-                    auth = login_error((output + errors).decode("utf-8", errors="replace").casefold())
+                stderr_lower = stderr_snapshot.decode("utf-8", errors="replace").casefold()
+                if "waiting for authentication" in stderr_lower or "please visit the url to log in" in stderr_lower:
+                    auth = login_error(stderr_lower)
+                    raise auth or QueryError("请在终端登录 Antigravity 后刷新", clear=True)
+                if now >= deadline:
+                    auth = login_error((stdout_snapshot + stderr_snapshot).decode("utf-8", errors="replace").casefold())
                     raise auth or QueryError("额度查询超时")
-            if len(output) > CLI_LIMIT or len(errors) > CLI_LIMIT:
+            with buffer_lock:
+                too_long = len(output) > CLI_LIMIT or len(errors) > CLI_LIMIT
+                stdout_bytes, stderr_bytes = bytes(output), bytes(errors)
+            if too_long:
                 raise QueryError("Antigravity CLI 响应过长")
-            return process.returncode, bytes(output), bytes(errors)
+            return process.returncode, stdout_bytes, stderr_bytes
         finally:
             if process.poll() is None:
                 process.kill()
@@ -267,12 +372,15 @@ def credit_balance(data):
 
 
 class Antigravity:
-    def __init__(self, runner=run_cli, discover=find_agy):
+    def __init__(self, runner=run_cli, discover=find_agy, probe=None):
         self.runner = runner
         self.discover = discover
+        self.probe = check_connectivity if probe is None and runner is run_cli else probe
         self.verified_cli = None
+        self.cached_credits = None
+        self.credits_fetched_at = -math.inf
 
-    def fetch(self, stop):
+    def fetch(self, stop, force=False):
         path = self.discover()
         stat = path.stat()
         signature = (path, stat.st_size, stat.st_mtime_ns)
@@ -282,15 +390,25 @@ class Antigravity:
                 raise QueryError("Antigravity CLI 无法启动", clear=True)
             checked_version(output or errors)
             self.verified_cli = signature
+        if self.probe is not None:
+            self.probe(stop)
         windows = gemini_windows(query_data(path, "usage", stop, self.runner))
         fetched_at = time.time()
+        now = time.monotonic()
+        if not force and self.cached_credits is not None and now - self.credits_fetched_at < CREDITS_TTL_SECONDS:
+            return Snapshot(windows, self.cached_credits, fetched_at)
         try:
             credits = credit_balance(query_data(path, "credits", stop, self.runner))
+            if credits is not None:
+                self.cached_credits = credits
+                self.credits_fetched_at = now
             return Snapshot(windows, credits, fetched_at)
         except QueryError as error:
             if error.clear:
+                self.cached_credits = None
+                self.credits_fetched_at = -math.inf
                 raise
-            return Snapshot(windows, None, fetched_at, credits_failed=True)
+            return Snapshot(windows, self.cached_credits, fetched_at, credits_failed=True)
 
 
 def timestamp(value, fmt):
@@ -427,10 +545,12 @@ def main():
     if stop.is_set():
         return
     provider = Antigravity()
+    supports_force = "force" in inspect.signature(provider.fetch).parameters
     snapshot = failure = None
     page = 0
     last_started = -math.inf
     next_attempt = 0.0
+    retry_delay = RETRY_BASE_SECONDS
     previous_views = None
     try:
         send({"type": "hello", "protocolVersion": 1})
@@ -444,22 +564,29 @@ def main():
                     send(view)
                 previous_views = views
             now = time.monotonic()
-            if now >= next_attempt or (refresh.is_set() and now >= last_started + MIN_REFRESH_SECONDS):
+            manual = refresh.is_set() and now >= last_started + MIN_REFRESH_SECONDS
+            if now >= next_attempt or manual:
                 refresh.clear()
                 last_started = now
-                pause_polling = False
                 try:
-                    snapshot = provider.fetch(stop)
+                    snapshot = provider.fetch(stop, force=manual) if supports_force else provider.fetch(stop)
                     failure = None
                     page %= max(1, math.ceil(len(snapshot.windows) / WINDOWS_PER_PAGE))
+                    retry_delay = RETRY_BASE_SECONDS
+                    next_attempt = time.monotonic() + POLL_SECONDS
                 except QueryError as error:
+                    failure = str(error)
                     if error.clear:
                         snapshot, page = None, 0
-                        pause_polling = True
-                    failure = str(error)
+                        retry_delay = RETRY_BASE_SECONDS
+                        next_attempt = math.inf
+                    else:
+                        next_attempt = time.monotonic() + retry_delay
+                        retry_delay = min(RETRY_MAX_SECONDS, retry_delay * 2)
                 except (OSError, subprocess.SubprocessError):
                     failure = "Antigravity CLI 暂不可用"
-                next_attempt = math.inf if pause_polling else time.monotonic() + POLL_SECONDS
+                    next_attempt = time.monotonic() + retry_delay
+                    retry_delay = min(RETRY_MAX_SECONDS, retry_delay * 2)
                 continue
             wake.wait(.25)
             wake.clear()
