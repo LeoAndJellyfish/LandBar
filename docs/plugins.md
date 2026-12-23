@@ -25,16 +25,27 @@ Plugins/
    └─ plugin.ps1
 ```
 
-公开示例的源码随发布包位于 `app/PluginExamples`。计时器和像素伙伴使用 Windows 自带的 PowerShell 5.1。额度示例需要 Python 3.10+ 及对应 CLI 的账号登录。
+公开示例的源码随发布包位于 `app/PluginExamples`。屏幕分布、计时器和像素伙伴使用 Windows 自带的 PowerShell 5.1。额度示例需要 Python 3.10+ 及对应 CLI 的账号登录。
 
 | 示例 | 功能 |
 | --- | --- |
+| [屏幕分布](https://github.com/LeoAndJellyfish/LandBar/tree/main/samples/screen-layout) | 逐屏智能平铺当前桌面的普通窗口，一次撤销恢复原布局，支持侧边快捷入口 |
 | [专注计时](https://github.com/LeoAndJellyfish/LandBar/tree/main/samples/focus-timer) | 25 分钟倒计时、暂停／继续、重置与 10 秒演示，使用卡片协议 |
 | [像素伙伴](https://github.com/LeoAndJellyfish/LandBar/tree/main/samples/pixel-pet) | 可选左右侧的收起态像素动画、独立标签和配色切换，使用声明式视图协议 |
 | [Codex 额度](https://github.com/LeoAndJellyfish/LandBar/tree/main/samples/codex-balance) | 套餐剩余额度、重置时间、额外积分、独立标签及左右侧圆环，使用本机 Codex app-server |
 | [Gemini 额度](https://github.com/LeoAndJellyfish/LandBar/tree/main/samples/gemini-balance) | Gemini 套餐剩余额度、重置时间、额外 AI 积分及左右侧圆环，使用本机 Antigravity CLI，自 0.8.0 起随包提供 |
 
 安装示例后仍需手动启用。像素伙伴的独立标签自动出现，收起态动画需单独选择“左侧”或“右侧”。
+
+### 屏幕分布
+
+点击“屏幕分布 → 智能排布”。PowerShell 进程在启动时编译随附的 `Layout.cs` 与 `Windows.cs`。插件按可见边框所在的显示器分组，读取各屏工作区、缩放比例和窗口最小尺寸。算法比较横排、纵排、主次分区和多行多列方案，综合考虑原始位置、比例、大小与前台焦点。窗口过多时先缩小间距，尺寸仍有冲突时可能出现局部重叠。
+
+最小化、隐藏、全屏、不可调整大小、工具窗口和从属弹窗保持原状。插件在内存中保留最近一次排布前的窗口位置和最大化状态。“撤销排布”会跳过已关闭、已最小化或失去访问权限的窗口。停用或更新插件会清除撤销记录。
+
+### 官方资源包
+
+点击“插件管理 → 资源包更新”检查官方插件。宿主按清单版本选择可更新插件，核对安装时保存的 `.landbar-sha256` 文件指纹。旧版安装可匹配此前正式版随附的原版插件。对新增文件、修改过的源码或无法识别的安装副本，宿主保留原目录，跳过替换。第三方插件由其提供方维护。详见 [更新说明](installation.md#更新)。
 
 额度来自安装者本机 CLI 的当前登录。额度快照保存在插件进程内存中，退出后清除。 [Codex 示例](https://github.com/LeoAndJellyfish/LandBar/blob/main/samples/codex-balance/README.md) · [Gemini 示例](https://github.com/LeoAndJellyfish/LandBar/blob/main/samples/gemini-balance/README.md)
 
@@ -204,7 +215,7 @@ v0.6.0 要求侧边视图显式声明位置。旧消息缺少 `placement` 时，
 
 自行开发的组件应在每次 `view` 消息中增加上述声明，建议使用 `idle.widget`。保持插件 ID 和视图 ID，原有有效侧边绑定即可继续使用。
 
-已安装的示例源码位于用户插件目录，LandBar 更新保留该目录。更新像素伙伴等示例时：
+已安装的示例源码位于用户插件目录，LandBar 更新保留该目录。可先尝试“资源包更新”。需要手动迁移的旧版示例按下列步骤操作。
 
 1. 在插件管理中停用示例；自定义过源码时先保留副本。
 2. 从新版 `app/PluginExamples/<示例名>` 复制相应源码与清单至 `%LOCALAPPDATA%\LandBar\Plugins\<示例名>`。

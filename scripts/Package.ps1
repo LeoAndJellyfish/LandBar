@@ -1,40 +1,103 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('^v?\d+\.\d+\.\d+$')][string]$Version,
-    [string]$OutputDirectory = 'releases'
+    [string]$OutputDirectory = 'releases',
+    [switch]$PluginsOnly
 )
 $ErrorActionPreference = 'Stop'
 $workspacePath = Split-Path $PSScriptRoot -Parent
-[xml]$project = Get-Content -LiteralPath (Join-Path $workspacePath 'src/LandBar/LandBar.csproj') -Raw
-$projectVersion = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
-if (-not $Version) { $Version = $projectVersion }
+if (-not $PluginsOnly -or -not $Version) {
+    [xml]$project = Get-Content -LiteralPath (Join-Path $workspacePath 'src/LandBar/LandBar.csproj') -Raw
+    $projectVersion = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+    if (-not $Version) { $Version = $projectVersion }
+}
 $Version = $Version.TrimStart('v')
-if ($Version -ne $projectVersion) { throw "Release version $Version does not match project version $projectVersion." }
+if (-not $PluginsOnly -and $Version -ne $projectVersion) { throw "Release version $Version does not match project version $projectVersion." }
 foreach ($part in $Version.Split('.')) {
-    if ([int]$part -gt 65535) { throw 'Each identity version component must be <= 65535.' }
+    if ([int]$part -gt 65535 -or $part -cne [string][int]$part) { throw 'Use canonical version components from 0 to 65535.' }
+}
+if ([version]$Version -lt [version]'0.9.0') { throw 'Plugin packs require version 0.9.0 or later.' }
+if ($PluginsOnly -and -not $PSBoundParameters.ContainsKey('OutputDirectory')) {
+    $OutputDirectory = 'releases/plugins'
 }
 $releasePath = if ([IO.Path]::IsPathRooted($OutputDirectory)) { [IO.Path]::GetFullPath($OutputDirectory) }
     else { [IO.Path]::GetFullPath((Join-Path $workspacePath $OutputDirectory)) }
+New-Item -ItemType Directory -Force $releasePath | Out-Null
+$approvedExampleFiles = @(
+    'focus-timer\plugin.json', 'focus-timer\plugin.ps1', 'focus-timer\README.md',
+    'pixel-pet\plugin.json', 'pixel-pet\plugin.ps1', 'pixel-pet\README.md',
+    'codex-balance\plugin.json', 'codex-balance\plugin.py', 'codex-balance\README.md',
+    'gemini-balance\plugin.json', 'gemini-balance\plugin.py', 'gemini-balance\README.md',
+    'screen-layout\plugin.json', 'screen-layout\plugin.ps1', 'screen-layout\README.md',
+    'screen-layout\Layout.cs', 'screen-layout\Windows.cs'
+)
+
+# Both artifacts use stable ordering and timestamps. Never enumerate a working sample directory.
+Add-Type -AssemblyName System.IO.Compression
+function New-ReleaseArchive([string]$Destination, [string]$Name, [string]$Root, [string[]]$Files, [string]$Prefix = '') {
+    $zipPath = Join-Path $Destination $Name
+    $archive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($relative in ($Files | Sort-Object)) {
+            $entry = $archive.CreateEntry($Prefix + $relative.Replace('\', '/'), [IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+            $inputStream = [IO.File]::OpenRead((Join-Path $Root $relative))
+            $outputStream = $entry.Open()
+            try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose(); $inputStream.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+    $digest = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    return "$digest  $Name"
+}
+
+function Write-ReleaseFiles([string]$PluginSource, [string]$ApplicationRoot) {
+    $stage = Join-Path $releasePath ('.package-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $stage | Out-Null
+    $appName = "LandBar-v$Version-win-x64.zip"
+    $packName = "LandBar-plugins-v$Version.zip"
+    $tag = if ($ApplicationRoot) { "v$Version" } else { "plugins-v$Version" }
+    $outputs = if ($ApplicationRoot) { @($appName, $packName, 'SHA256SUMS.txt') } else { @($packName, 'SHA256SUMS.txt') }
+    try {
+        $checksums = @()
+        if ($ApplicationRoot) {
+            $files = Get-ChildItem -LiteralPath $ApplicationRoot -File -Recurse |
+                ForEach-Object { $_.FullName.Substring($ApplicationRoot.Length + 1) }
+            $checksums += New-ReleaseArchive $stage $appName $ApplicationRoot $files
+        }
+        $checksums += New-ReleaseArchive $stage $packName $PluginSource $approvedExampleFiles 'app/PluginExamples/'
+        & python (Join-Path $PSScriptRoot 'Verify-Release.py') --tag $tag --plugin-pack (Join-Path $stage $packName)
+        if ($LASTEXITCODE -ne 0) { throw 'Plugin pack validation failed.' }
+        [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), ($checksums -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+        foreach ($name in $outputs) {
+            [IO.File]::Move((Join-Path $stage $name), (Join-Path $releasePath $name), $true)
+        }
+        Write-Host "Release artifacts: $releasePath"
+        foreach ($line in $checksums) { Write-Host $line }
+    } finally {
+        foreach ($name in $outputs) { [IO.File]::Delete((Join-Path $stage $name)) }
+        [IO.Directory]::Delete($stage)
+    }
+}
+
+if ($PluginsOnly) {
+    Write-ReleaseFiles -PluginSource (Join-Path $workspacePath 'samples')
+    return
+}
 $buildRoot = Join-Path $workspacePath ('artifacts/package-build/' + [guid]::NewGuid().ToString('N'))
 $distributionPath = Join-Path $buildRoot 'dist'
 $payloadPath = Join-Path $buildRoot 'payload'
-New-Item -ItemType Directory -Force $payloadPath, $releasePath | Out-Null
+New-Item -ItemType Directory -Force $payloadPath | Out-Null
 & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $distributionPath -SkipStopRunningApp -PackageVersion "$Version.0"
 
 # Only fresh publish outputs and explicitly approved public documents enter the archive.
 # No previously running dist directory, diagnostics, settings, screenshots of user apps or old evidence is copied.
 $appSource = Join-Path $distributionPath 'app'
 $appDestination = Join-Path $payloadPath 'app'
-$approvedExampleFiles = @(
-    'PluginExamples\focus-timer\plugin.json', 'PluginExamples\focus-timer\plugin.ps1', 'PluginExamples\focus-timer\README.md',
-    'PluginExamples\pixel-pet\plugin.json', 'PluginExamples\pixel-pet\plugin.ps1', 'PluginExamples\pixel-pet\README.md',
-    'PluginExamples\codex-balance\plugin.json', 'PluginExamples\codex-balance\plugin.py', 'PluginExamples\codex-balance\README.md',
-    'PluginExamples\gemini-balance\plugin.json', 'PluginExamples\gemini-balance\plugin.py', 'PluginExamples\gemini-balance\README.md'
-)
 foreach ($file in Get-ChildItem -LiteralPath $appSource -Recurse -File) {
     $relative = $file.FullName.Substring($appSource.Length + 1)
     $allowed = if ($relative.StartsWith('PluginExamples\', [StringComparison]::OrdinalIgnoreCase)) {
-        $relative -cin $approvedExampleFiles
+        $relative.StartsWith('PluginExamples\', [StringComparison]::Ordinal) -and
+            $relative.Substring('PluginExamples\'.Length) -cin $approvedExampleFiles
     } else {
         $file.Extension -in @('.dll', '.exe') -or
             $relative -in @('LandBar.deps.json', 'LandBar.runtimeconfig.json', 'LICENSE.txt', 'ThirdPartyNotices.txt') -or
@@ -110,29 +173,4 @@ if ($manifest.Package.Identity.Version -ne "$Version.0") { throw 'Identity versi
 foreach ($required in @('app/LandBar.exe', 'app/LandBar.dll', 'app/LandBar.Plugins.dll', 'app/coreclr.dll', 'app/Assets/Fonts/OFL.txt', 'app/PluginExamples/focus-timer/plugin.json', 'app/PluginExamples/focus-timer/plugin.ps1', 'LandBar.identity.msix', 'identity/AppxManifest.xml')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payloadPath $required))) { throw "Release file missing: $required" }
 }
-foreach ($required in $approvedExampleFiles) {
-    if (-not (Test-Path -LiteralPath (Join-Path $appDestination $required))) { throw "Public example is missing $required." }
-}
-
-# Stable ordering and timestamps make the archive independent of file-copy times.
-Add-Type -AssemblyName System.IO.Compression
-$zipName = "LandBar-v$Version-win-x64.zip"
-$zipPath = Join-Path $releasePath $zipName
-$fileStream = [IO.File]::Open($zipPath, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite)
-try {
-    $archive = [IO.Compression.ZipArchive]::new($fileStream, [IO.Compression.ZipArchiveMode]::Create, $true)
-    try {
-        foreach ($file in Get-ChildItem -LiteralPath $payloadPath -Recurse -File | Sort-Object FullName) {
-            $relative = $file.FullName.Substring($payloadPath.Length + 1).Replace('\', '/')
-            $entry = $archive.CreateEntry($relative, [IO.Compression.CompressionLevel]::Optimal)
-            $entry.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
-            $input = [IO.File]::OpenRead($file.FullName)
-            $output = $entry.Open()
-            try { $input.CopyTo($output) } finally { $output.Dispose(); $input.Dispose() }
-        }
-    } finally { $archive.Dispose() }
-} finally { $fileStream.Dispose() }
-$digest = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText((Join-Path $releasePath 'SHA256SUMS.txt'), "$digest  $zipName`n", [Text.UTF8Encoding]::new($false))
-Write-Host "Release archive: $zipPath"
-Write-Host "SHA256: $digest"
+Write-ReleaseFiles -PluginSource (Join-Path $appDestination 'PluginExamples') -ApplicationRoot $payloadPath

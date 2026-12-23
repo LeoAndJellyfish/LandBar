@@ -1,0 +1,9 @@
+{
+  "id": "screen-layout",
+  "name": "屏幕分布",
+  "version": "1.0.0",
+  "description": "按显示器智能平铺桌面窗口，优先保留前台窗口的空间。支持撤销。",
+  "command": "powershell.exe",
+  "arguments": ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "plugin.ps1"],
+  "protocolVersion": 1
+}

@@ -32,7 +32,12 @@ internal static partial class PluginProtocol
         RejectLinks(file);
         if (new FileInfo(file).Length > MaximumLineLength)
             throw new InvalidDataException("插件清单超过 16 KiB。");
-        using var json = Parse(File.ReadAllText(file, Encoding.UTF8));
+        return ParseManifest(directory, File.ReadAllText(file, Encoding.UTF8));
+    }
+
+    internal static PluginManifest ParseManifest(string directory, string text)
+    {
+        using var json = Parse(text);
         var root = json.RootElement;
         string id = Text(root, "id", 64);
         if (!IsPluginId(id)) throw new InvalidDataException("插件 id 格式无效。");

@@ -112,7 +112,11 @@ public sealed class PluginManager : IDisposable, IAsyncDisposable
                 .Select(pair => pair.Value).ToArray();
             _definitions = discovered;
             _invalid = invalid.AsReadOnly();
-            foreach (string id in _lastStatus.Keys.Where(id => !discovered.ContainsKey(id)).ToArray()) _lastStatus.Remove(id);
+            foreach (var (id, status) in _lastStatus.ToArray())
+            {
+                if (!discovered.TryGetValue(id, out var definition)) _lastStatus.Remove(id);
+                else _lastStatus[id] = Status(definition, status.State, status.Detail);
+            }
             foreach (var runtime in removed)
             {
                 runtime.StopRequested = true;

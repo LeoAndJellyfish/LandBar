@@ -7,12 +7,43 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import subprocess
 import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+
+
+PLUGIN_PACK_VERSION = (0, 9, 0)
+PLUGIN_PACK_LIMIT = 2 * 1024 * 1024
+VERSION = r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}"
+
+
+def release_archives(tag):
+    """A stable app release includes a pack from v0.9.0. A plugins-v tag ships just the pack."""
+    match = re.fullmatch(rf"(plugins-)?v({VERSION})", tag)
+    if not match:
+        raise ValueError("Version tag format")
+    version = tuple(map(int, match[2].split(".")))
+    if max(version) > 65535 or (match[1] and version < PLUGIN_PACK_VERSION):
+        raise ValueError("Version tag range")
+    app = None if match[1] else f"LandBar-v{match[2]}-win-x64.zip"
+    pack = f"LandBar-plugins-v{match[2]}.zip" if version >= PLUGIN_PACK_VERSION else None
+    return version, app, pack
+
+
+def parse_checksums(text, expected):
+    hashes = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r"([0-9a-fA-F]{64})[ \t]+\*?(.+)", line)
+        if not match or match[2] in hashes or match[2] not in expected:
+            raise ValueError("Invalid, unexpected or duplicate checksum")
+        hashes[match[2]] = match[1].lower()
+    if hashes.keys() != set(expected):
+        raise ValueError("Missing archive checksum")
+    return hashes
 
 
 def approved_plugin_files(version):
@@ -26,24 +57,53 @@ def approved_plugin_files(version):
         providers["codex-balance"] = ("plugin.json", "plugin.py", "README.md")
     if version >= (0, 8, 0):
         providers["gemini-balance"] = ("plugin.json", "plugin.py", "README.md")
+    if version >= PLUGIN_PACK_VERSION:
+        providers["screen-layout"] = ("plugin.json", "plugin.ps1", "Layout.cs", "Windows.cs", "README.md")
     return {f"app/PluginExamples/{provider}/{filename}"
             for provider, filenames in providers.items() for filename in filenames}
 
 
-def verify_plugin_examples(archive, version, check):
+def unique_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate manifest field")
+    return fields
+
+
+def verify_plugin_examples(archive, version, check, *, standalone=False):
     expected = approved_plugin_files(version)
-    actual = {name for name in archive.namelist() if name.casefold().startswith("app/pluginexamples/")}
-    check("Only exact approved public plugin files are bundled", actual == expected,
+    entries = [entry for entry in archive.infolist()
+               if standalone or entry.filename.casefold().startswith("app/pluginexamples/")]
+    actual = {entry.filename for entry in entries}
+    check("Only exact approved public plugin files are bundled", actual == expected and len(entries) == len(expected),
           {"missing": sorted(expected - actual), "unexpected": sorted(actual - expected)})
-    for provider in ("focus-timer", "pixel-pet", "codex-balance", "gemini-balance"):
-        prefix = f"app/PluginExamples/{provider}/"
-        if prefix + "plugin.json" not in expected:
+    for entry in entries:
+        check(f"Regular, bounded plugin file {entry.filename}",
+              entry.filename == entry.orig_filename and not stat.S_ISLNK(entry.external_attr >> 16)
+              and entry.compress_type in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED)
+              and 0 < entry.file_size <= 256 * 1024)
+        if standalone:
+            # Read every file, including documentation and C# sources, to check CRC and encoding.
+            archive.read(entry).decode("utf-8-sig")
+    for name in sorted(expected):
+        if not name.endswith("/plugin.json"):
             continue
-        manifest_bytes = archive.read(prefix + "plugin.json")
+        prefix = name.removesuffix("plugin.json")
+        provider = name.split("/")[2]
+        manifest_bytes = archive.read(name)
         check(f"{provider} manifest size", len(manifest_bytes) <= 16 * 1024)
-        manifest = json.loads(manifest_bytes.decode("utf-8-sig"))
-        check(f"{provider} declares supported protocol", manifest.get("id") == provider and
-              manifest.get("protocolVersion") == 1)
+        manifest = json.loads(manifest_bytes.decode("utf-8-sig"), object_pairs_hook=unique_object)
+        check(f"{provider} declares supported protocol", isinstance(manifest, dict) and
+              manifest.get("id") == provider and type(manifest.get("protocolVersion")) is int and
+              manifest["protocolVersion"] == 1)
+        if version >= PLUGIN_PACK_VERSION:
+            for field, limit in (("name", 64), ("description", 240)):
+                value = manifest.get(field)
+                check(f"{provider} has a valid {field}", isinstance(value, str) and "\x00" not in value and
+                      len(value.encode("utf-16-le")) <= 2 * limit and (field == "description" or value.strip()))
+            declared = manifest.get("version")
+            check(f"{provider} declares a plugin version", isinstance(declared, str) and
+                  re.fullmatch(VERSION, declared) and max(map(int, declared.split("."))) <= 65535)
         if prefix + "plugin.py" in expected:
             check(f"{provider} uses a portable Python launcher", manifest.get("command") == "py.exe" and
                   manifest.get("arguments") == ["-3", "-u", "plugin.py"])
@@ -53,19 +113,34 @@ def verify_plugin_examples(archive, version, check):
             check(f"{provider} contains valid Python source", True)
         else:
             check(f"{provider} uses Windows PowerShell", manifest.get("command") == "powershell.exe")
+            if version >= PLUGIN_PACK_VERSION:
+                check(f"{provider} uses approved PowerShell arguments", manifest.get("arguments") ==
+                      ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "plugin.ps1"])
             check(f"{provider} preserves PowerShell encoding",
                   archive.read(prefix + "plugin.ps1").startswith(b"\xef\xbb\xbf"))
 
 
+def verify_plugin_pack(path, version, check, application=None):
+    check("Plugin pack has a bounded size", 0 < path.stat().st_size <= PLUGIN_PACK_LIMIT)
+    with zipfile.ZipFile(path) as pack:
+        verify_plugin_examples(pack, version, check, standalone=True)
+        if application is not None:
+            with zipfile.ZipFile(application) as app:
+                check("Plugin pack matches bundled examples",
+                      all(pack.getinfo(name).file_size == app.getinfo(name).file_size and
+                          pack.read(name) == app.read(name) for name in pack.namelist()))
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repository", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--repository")
+    source.add_argument("--plugin-pack", type=Path, help="Validate a local plugin ZIP without network access")
     parser.add_argument("--tag", required=True)
     parser.add_argument("--expected-commit", default="")
     parser.add_argument("--output", default="artifacts/release-verification")
     args = parser.parse_args()
     output = Path(args.output)
-    output.mkdir(parents=True, exist_ok=True)
     report = {"repository": args.repository, "tag": args.tag, "passed": False,
               "downloadAuthentication": "none", "checks": []}
 
@@ -73,6 +148,14 @@ def main():
         report["checks"].append({"name": name, "passed": bool(condition), "detail": detail})
         if not condition:
             raise ValueError(name)
+
+    if args.plugin_pack:
+        version, app_name, pack_name = release_archives(args.tag)
+        check("Plugin pack filename", args.plugin_pack.name == pack_name)
+        verify_plugin_pack(args.plugin_pack, version, check, args.plugin_pack.with_name(app_name) if app_name else None)
+        return 0
+
+    output.mkdir(parents=True, exist_ok=True)
 
     def api(path):
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "LandBar-release-verifier",
@@ -102,20 +185,24 @@ def main():
         command = ["curl", "--disable", "--fail", "--location", "--silent", "--show-error",
                    "--retry", "3", "--retry-all-errors", "--retry-delay", "2",
                    "--retry-max-time", "600", "--connect-timeout", "30", "--max-time", "300",
-                   "--proto", "=https", "--proto-redir", "=https", "--output", str(destination), url]
+                   "--proto", "=https", "--proto-redir", "=https", "--max-filesize", str(asset["size"]),
+                   "--output", str(destination), url]
         result = subprocess.run(command, env=environment, text=True, capture_output=True)
         check(f"Unauthenticated download of {filename}", result.returncode == 0,
               {"curlExitCode": result.returncode})
         check(f"Download length for {filename}", destination.stat().st_size == asset["size"],
               {"expected": asset["size"], "actual": destination.stat().st_size})
         asset_digest = asset.get("digest") or ""
+        if version >= PLUGIN_PACK_VERSION and filename.endswith(".zip"):
+            # The desktop updater uses the release API digest before offering an archive to the user.
+            check(f"GitHub publishes a SHA256 digest for {filename}", re.fullmatch("sha256:[a-fA-F0-9]{64}", asset_digest))
         if asset_digest.startswith("sha256:"):
-            check(f"GitHub asset digest for {filename}", digest(destination) == asset_digest[7:])
+            check(f"GitHub asset digest for {filename}", digest(destination) == asset_digest[7:].lower())
         return destination
 
     try:
         check("Repository format", bool(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository)))
-        check("Version tag format", bool(re.fullmatch(r"v\d+\.\d+\.\d+", args.tag)))
+        version, archive_name, pack_name = release_archives(args.tag)
         if args.expected_commit:
             check("Expected commit format", bool(re.fullmatch(r"[0-9a-fA-F]{40}", args.expected_commit)))
         repository = api(f"repos/{args.repository}")
@@ -131,22 +218,30 @@ def main():
             check("Release workflow commit matches tag", tagged.lower() == args.expected_commit.lower())
         report.update({"releaseUrl": release["html_url"], "tagCommit": tagged,
                        "targetCommit": target_commit, "releaseId": release["id"]})
-        archive_name = f"LandBar-{args.tag}-win-x64.zip"
         assets = {asset["name"]: asset for asset in release["assets"]}
-        check("Expected release asset set", set(assets) == {archive_name, "SHA256SUMS.txt"}, sorted(assets))
-        check("Archive has a bounded size", 0 < assets[archive_name]["size"] < 512 * 1024 * 1024)
+        archives = {name for name in (archive_name, pack_name) if name}
+        check("Expected release asset set", len(assets) == len(release["assets"]) and
+              set(assets) == archives | {"SHA256SUMS.txt"}, sorted(assets))
         check("Checksum file has a bounded size", 0 < assets["SHA256SUMS.txt"]["size"] < 64 * 1024)
         checksum_path = download(assets["SHA256SUMS.txt"], "SHA256SUMS.txt")
-        archive_path = download(assets[archive_name], archive_name)
-        expected_hashes = []
-        for line in checksum_path.read_text(encoding="utf-8-sig").splitlines():
-            match = re.fullmatch(r"([0-9a-fA-F]{64})[ \t]+\*?(.+)", line)
-            if match and match[2] == archive_name:
-                expected_hashes.append(match[1].lower())
-        check("Checksum identifies exactly one archive", len(expected_hashes) == 1)
-        actual_hash = digest(archive_path)
-        check("Archive SHA256 matches published checksum", actual_hash == expected_hashes[0])
-        report.update({"archiveBytes": archive_path.stat().st_size, "sha256": actual_hash,
+        expected_hashes = parse_checksums(checksum_path.read_text(encoding="utf-8-sig"), archives)
+
+        def checked_download(name, limit):
+            check(f"Bounded download for {name}", 0 < assets[name]["size"] <= limit)
+            path = download(assets[name], name)
+            check(f"Published checksum matches {name}", digest(path) == expected_hashes[name])
+            return path
+
+        archive_path = checked_download(archive_name, 512 * 1024 * 1024) if archive_name else None
+        if pack_name:
+            pack_path = checked_download(pack_name, PLUGIN_PACK_LIMIT)
+            verify_plugin_pack(pack_path, version, check, archive_path)
+            report.update({"pluginPackBytes": pack_path.stat().st_size, "pluginPackSha256": expected_hashes[pack_name]})
+        if not archive_path:
+            report["passed"] = True
+            return 0
+
+        report.update({"archiveBytes": archive_path.stat().st_size, "sha256": expected_hashes[archive_name],
                        "publicDownloadUrl": assets[archive_name]["browser_download_url"]})
 
         with zipfile.ZipFile(archive_path) as archive:
@@ -165,14 +260,14 @@ def main():
                         "Install.ps1", "Start.ps1", "Uninstall.ps1", "安装并启动.cmd", "启动.cmd", "卸载.cmd",
                         "README.md", "THIRD_PARTY_NOTICES.md", "docs/installation.md", "docs/development.md",
                         "third_party/dotnet/COMPONENTS.txt", "third_party/windows-sdk/sdk_license.rtf"}
-            if tuple(map(int, args.tag[1:].split("."))) >= (0, 4, 0):
+            if version >= (0, 4, 0):
                 required.update({"app/LandBar.Plugins.dll", "docs/plugins.md",
                                  "app/PluginExamples/focus-timer/plugin.json",
                                  "app/PluginExamples/focus-timer/plugin.ps1",
                                  "app/PluginExamples/focus-timer/README.md"})
             check("Required application, identity, documentation and license files", required.issubset(names),
                   {"missing": sorted(required.difference(names))})
-            verify_plugin_examples(archive, tuple(map(int, args.tag[1:].split("."))), check)
+            verify_plugin_examples(archive, version, check)
             blocked = {"smoke-result.json", "notification-test-result.json", "settings.json", "deployment.json", "diagnostics.log",
                        "auth.json", "accounts.json", "config.toml"}
             forbidden = [name for name in names if name.lower().endswith(".pdb") or
@@ -202,8 +297,8 @@ def main():
             for package_name in ("Microsoft.NETCore.App.Runtime.win-x64", "Microsoft.WindowsDesktop.App.Runtime.win-x64"):
                 matches = [name for name in runtime_packs if name.startswith("runtimepack." + package_name + "/")]
                 check(f"Self-contained {package_name}", len(matches) == 1)
-                version = matches[0].split("/")[1]
-                prefix = f"third_party/dotnet/{package_name}/{version}/"
+                runtime_version = matches[0].split("/")[1]
+                prefix = f"third_party/dotnet/{package_name}/{runtime_version}/"
                 files = [name for name in names if name.startswith(prefix)]
                 check(f"Actual runtime license for {package_name}", any("license" in PurePosixPath(name).name.lower() for name in files))
                 if package_name.startswith("Microsoft.NETCore"):
@@ -217,7 +312,9 @@ def main():
         report["error"] = f"{type(error).__name__}: {error}"
     finally:
         (output / "verification.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({key: report.get(key) for key in ("passed", "tag", "tagCommit", "sha256", "archiveBytes", "error")}, ensure_ascii=False))
+        print(json.dumps({key: report.get(key) for key in
+                          ("passed", "tag", "tagCommit", "sha256", "archiveBytes", "pluginPackSha256", "error")},
+                         ensure_ascii=False))
     return 0 if report["passed"] else 1
 
 

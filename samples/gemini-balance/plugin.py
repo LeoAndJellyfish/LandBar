@@ -35,6 +35,8 @@ PROBE_TIMEOUT_SECONDS = 4.0
 CONNECTIVITY_HOSTS = ("oauth2.googleapis.com", "daily-cloudcode-pa.googleapis.com")
 WINDOWS_PER_PAGE = 2
 MIN_AGY_VERSION = (1, 1, 11)
+USAGE_SUBCOMMAND_VERSION = (1, 5, 22)
+LOGIN_STATUS_VERSION = (1, 5, 28)
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 WINDOW_NAMES = {
     "5h": "5 小时窗口", "weekly": "每周窗口", "daily": "每日窗口", "monthly": "每月窗口",
@@ -254,8 +256,26 @@ def run_cli(command, stop, timeout):
 
 def checked_version(output):
     match = re.search(rb"(?:^|[\s/v])([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})(?=[\s+\-]|$)", output)
-    if match is None or tuple(map(int, match.groups())) < MIN_AGY_VERSION:
+    if match is None:
         raise QueryError("Antigravity CLI 需更新至 1.1.11 或更高版本", clear=True)
+    version = tuple(map(int, match.groups()))
+    if version < MIN_AGY_VERSION:
+        raise QueryError("Antigravity CLI 需更新至 1.1.11 或更高版本", clear=True)
+    return version
+
+
+def check_login_status(path, stop, runner=run_cli):
+    """Verify cached credentials via `agy login --status` without opening browser OAuth."""
+    result, output, errors = runner([str(path), "--log-file", os.devnull, "login", "--status"], stop, 15)
+    if result == 0:
+        return
+    diagnostic = (output + errors).decode("utf-8", errors="replace").casefold()
+    auth = login_error(diagnostic)
+    if auth:
+        raise auth
+    if result == 1:
+        raise QueryError("请在终端登录 Antigravity 后刷新", clear=True)
+    raise QueryError("Antigravity 登录状态暂不可用")
 
 
 def command_data(output, name, exit_code=0, stderr=b""):
@@ -282,12 +302,16 @@ def command_data(output, name, exit_code=0, stderr=b""):
     raise QueryError("Antigravity CLI 返回了无法识别的额度数据")
 
 
-def query_data(path, name, stop, runner=run_cli):
+def query_data(path, name, stop, runner=run_cli, cli_version=MIN_AGY_VERSION):
     if name not in ("usage", "credits"):
         raise ValueError("Unsupported query")
-    result, output, errors = runner([str(path), "--print", "/" + name, "--output-format", "json",
-                                     "--print-timeout", "30s", "--disable-slash-commands=false",
-                                     "--log-file", os.devnull], stop, 45)
+    if name == "usage" and cli_version >= USAGE_SUBCOMMAND_VERSION:
+        command = [str(path), "--log-file", os.devnull, "usage", "--output-format", "json"]
+    else:
+        command = [str(path), "--print", "/" + name, "--output-format", "json",
+                   "--print-timeout", "30s", "--disable-slash-commands=false",
+                   "--log-file", os.devnull]
+    result, output, errors = runner(command, stop, 45)
     return command_data(output, name, result, errors)
 
 
@@ -377,6 +401,7 @@ class Antigravity:
         self.discover = discover
         self.probe = check_connectivity if probe is None and runner is run_cli else probe
         self.verified_cli = None
+        self.cli_version = MIN_AGY_VERSION
         self.cached_credits = None
         self.credits_fetched_at = -math.inf
 
@@ -388,17 +413,25 @@ class Antigravity:
             result, output, errors = self.runner([str(path), "--version"], stop, 12)
             if result:
                 raise QueryError("Antigravity CLI 无法启动", clear=True)
-            checked_version(output or errors)
+            self.cli_version = checked_version(output or errors)
             self.verified_cli = signature
         if self.probe is not None:
             self.probe(stop)
-        windows = gemini_windows(query_data(path, "usage", stop, self.runner))
+        if self.cli_version >= LOGIN_STATUS_VERSION:
+            try:
+                check_login_status(path, stop, self.runner)
+            except QueryError as error:
+                if error.clear:
+                    self.cached_credits = None
+                    self.credits_fetched_at = -math.inf
+                raise
+        windows = gemini_windows(query_data(path, "usage", stop, self.runner, self.cli_version))
         fetched_at = time.time()
         now = time.monotonic()
         if not force and self.cached_credits is not None and now - self.credits_fetched_at < CREDITS_TTL_SECONDS:
             return Snapshot(windows, self.cached_credits, fetched_at)
         try:
-            credits = credit_balance(query_data(path, "credits", stop, self.runner))
+            credits = credit_balance(query_data(path, "credits", stop, self.runner, self.cli_version))
             if credits is not None:
                 self.cached_credits = credits
                 self.credits_fetched_at = now

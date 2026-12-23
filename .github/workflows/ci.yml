@@ -40,6 +40,7 @@ jobs:
           name: LandBar-win-x64
           path: |
             artifacts/ci-release/LandBar-v*-win-x64.zip
+            artifacts/ci-release/LandBar-plugins-v*.zip
             artifacts/ci-release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14

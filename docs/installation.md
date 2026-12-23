@@ -24,18 +24,35 @@
 
 ## 更新
 
-1. 从托盘菜单退出 LandBar。
-2. 下载并完整解压新版本。
-3. 在新版本目录运行 `安装并启动.cmd`，更新身份注册与运行路径。
+### 检查版本
+
+自 v0.9.0 起，右键胶囊，进入 **控制中心 → 版本更新**。托盘菜单、设置页和插件管理页也有更新入口。默认在启动约 12 秒后检查一次，此后每 24 小时检查一次。可关闭自动检查，保留手动“检查更新”。
+
+检查通过 HTTPS 匿名读取 GitHub 正式发布信息，跳过草稿及预发布版。版本比较在本机完成，插件列表和窗口信息留在本机。检查失败时，更新页显示网络或校验提示，可稍后重试。
+
+### 主程序
+
+1. 有新版时，点击“下载新版”。校验通过后点击“打开目录”查看 ZIP，默认保存在 `%LOCALAPPDATA%\LandBar\Updates`。旧版用户可从 [Releases](https://github.com/LeoAndJellyfish/LandBar/releases/latest) 下载 `LandBar-vX.Y.Z-win-x64.zip`。
+2. 从托盘菜单退出 LandBar，完整解压至固定目录。
+3. 运行新目录中的 `安装并启动.cmd`，更新身份注册与运行路径。
 
 显示设置位于 `%LOCALAPPDATA%\LandBar\settings.json`。通知历史保存在进程内存中，退出时清空。若已开启登录启动且更换了解压目录，在设置中关闭后重新开启该选项，更新启动路径。
+
+### 插件资源包
+
+“更新资源包”会下载 `LandBar-plugins-vX.Y.Z.zip`，核对大小、SHA-256、文件清单和启动参数。校验通过后，新安装的官方插件使用该资源包。重启时会重新校验缓存，缓存缺失或损坏时回退至随附资源。新版主程序带有同版或更高版本的资源包时优先使用随附资源。
+
+更新时，LandBar 同步升级已安装的旧版官方插件。若本地资源中已有更高版本，直接点击“更新 N 项”。运行中的相关插件会重启，计时和排布撤销记录等进程内状态会清空。界面绑定及启用选择保留。自定义插件、修改过的源码以及带有额外配置文件的目录保留原状。
+
+更新前的目录保存至 `%LOCALAPPDATA%\LandBar\PluginBackups`。若插件启动握手失败，LandBar 尝试恢复旧文件并重新启动。手动恢复时请先退出 LandBar，备份当前插件目录，再将对应备份放回 `Plugins\<插件 ID>`。
 
 ## 验证下载文件
 
 Release 同时提供 ZIP 和 `SHA256SUMS.txt`。在 PowerShell 中计算文件哈希，与同次 Release 的校验记录比较：
 
 ```powershell
-Get-FileHash .\LandBar-v0.8.2-win-x64.zip -Algorithm SHA256
+Get-FileHash .\LandBar-v0.9.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\LandBar-plugins-v0.9.0.zip -Algorithm SHA256
 ```
 
 文件名应对应实际下载的版本。
@@ -62,7 +79,7 @@ LandBar 读取应用实际提交到 Windows 通知中心的消息，从程序启
 
 ### 示例插件
 
-“控制中心 → 插件管理”可安装专注计时、像素伙伴和额度示例。安装后手动启用，并为收起态组件选择左侧或右侧。额度示例需要 Python 3.10+ 及对应 CLI 的账号登录。Gemini 额度示例自 LandBar 0.8.0 起随包提供。 [Codex 安装说明](https://github.com/LeoAndJellyfish/LandBar/blob/main/samples/codex-balance/README.md) · [Gemini 安装说明](https://github.com/LeoAndJellyfish/LandBar/blob/main/samples/gemini-balance/README.md)
+“控制中心 → 插件管理”可安装屏幕分布、专注计时、像素伙伴和额度示例。安装后手动启用，并为收起态组件选择左侧或右侧。额度示例需要 Python 3.10+ 及对应 CLI 的账号登录。Gemini 额度示例自 LandBar 0.8.0 起随包提供。 [Codex 安装说明](https://github.com/LeoAndJellyfish/LandBar/blob/main/samples/codex-balance/README.md) · [Gemini 安装说明](https://github.com/LeoAndJellyfish/LandBar/blob/main/samples/gemini-balance/README.md)
 
 v0.6.0 的侧边插件必须声明支持位置。已安装的旧版像素伙伴等示例按 [迁移说明](plugins.md#旧版侧边插件迁移)更新，用户自行修改的源码应先保留副本。
 

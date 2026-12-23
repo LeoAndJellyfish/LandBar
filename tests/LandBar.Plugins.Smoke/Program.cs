@@ -211,12 +211,14 @@ internal static class Program
             _headerGeometry = new { tabs = tabs.ToString(), controls = controls.ToString(), gap = controls.Left - tabs.Right, scrollableWidth = tabScroll.ScrollableWidth,
                 shell = Bounds(Element<FrameworkElement>("Island")).ToString() };
             Assert(tabs.Right + 4 <= controls.Left, "Three activity tabs remain separated from clear and window controls");
+            double selectedOffset = tabScroll.HorizontalOffset;
             tabScroll.ScrollToRightEnd();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             var pluginTab = Descendants<Button>(Element<ItemsControl>("PluginTabItems")).Single();
             Assert(Bounds(pluginTab).Right <= Bounds(tabScroll).Right + .5,
                 "The horizontal tab viewport can expose the complete plugin tab without covering window controls");
-            tabScroll.ScrollToLeftEnd();
+            tabScroll.ScrollToHorizontalOffset(selectedOffset);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Assert(VisibleButtonsFit(), "The single notification header and actions fit within the shell");
             Capture("notification-three-tabs.png");
 
@@ -236,6 +238,41 @@ internal static class Program
             await Until(() => _manager.Cards.Count == 0 && PluginEvents.Count == 0);
             Assert(Live.History.All(item => item.Kind != IslandEventKind.Plugin) && _window.RenderSize == nativeSize,
                 "Disabling removes plugin activity while retaining the fixed host");
+
+            var resources = PluginResources.Bundled(Path.Combine(AppContext.BaseDirectory, "PluginExamples"), new Version(0, 9, 0));
+            Field("_resources").SetValue(_window, resources);
+            var releases = Field("_releases");
+            var next = new { Tag = "v0.10.0", Version = "0.10.0", Name = "test.zip", Size = 42, Sha256 = new string('A', 64) };
+            releases.SetValue(_window, JsonSerializer.Deserialize(JsonSerializer.Serialize(new { Application = next, Plugins = next }), releases.FieldType));
+            Element<Button>("UpdateEntry").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Settle();
+            Assert(Element<ScrollViewer>("UpdatesScroll").IsVisible && Element<ScrollViewer>("UpdatesScroll").ScrollableHeight < 1 &&
+                   Element<Button>("DownloadApp").IsVisible && Element<Button>("UpdatePlugins").IsVisible &&
+                   !Element<Button>("CheckUpdates").IsEnabled, "Both update channels fit without network access in preview");
+            Capture("updates.png");
+
+            var sandbox = Directory.CreateTempSubdirectory("LandBar-screen-tab-");
+            try
+            {
+                string isolated = Path.Combine(sandbox.FullName, "Plugins");
+                resources.Install(isolated, "screen-layout");
+                await using var layoutManager = new PluginManager(isolated);
+                Invoke("ConnectPlugins", layoutManager);
+                layoutManager.Discover();
+                settings.EnablePluginViews = true;
+                Assert(await layoutManager.StartAsync("screen-layout"), "Screen layout starts through the regular manager");
+                await Until(() => layoutManager.Views.Count == 2);
+                Invoke("TryOpenPluginActivity", "screen-layout");
+                await Settle();
+                var panel = Element<ScrollViewer>("ActivityOverrideScroll");
+                Assert(panel.IsVisible && panel.ScrollableHeight < 1 && VisibleButtonsFit() &&
+                    Descendants<Button>(panel).Any(b => b.IsVisible &&
+                        System.Windows.Automation.AutomationProperties.GetName(b) == "智能排布"),
+                    "The arrange action fits in its own tab without dispatching desktop changes");
+                Capture("screen-layout.png");
+                await layoutManager.StopAsync("screen-layout");
+            }
+            finally { sandbox.Delete(recursive: true); }
         }
 
         private IslandScheduler Live => (IslandScheduler)Field("_liveScheduler").GetValue(_window)!;
@@ -262,8 +299,14 @@ internal static class Program
         private bool VisibleButtonsFit()
         {
             Rect shell = Bounds(Element<FrameworkElement>("Island")); shell.Inflate(0.5, 0.5);
+            // Centered tabs deliberately scroll their neighbours outside the viewport. WPF keeps
+            // IsVisible true for clipped descendants. The selected tab must fit in full.
+            var scroll = Element<ScrollViewer>("ActivityTabScroll");
+            if (scroll.IsVisible && !shell.Contains(Bounds(scroll))) return false;
             return Descendants<Button>(Element<FrameworkElement>("ActivityView")).Where(button => button.IsVisible)
-                .All(button => shell.Contains(Bounds(button)));
+                .All(button => scroll.IsAncestorOf(button)
+                    ? !button.IsTabStop || Bounds(scroll).Contains(Bounds(button))
+                    : shell.Contains(Bounds(button)));
         }
         private static Task Settle() => Task.Delay(850);
         private static async Task Until(Func<bool> condition, int timeout = 5000)

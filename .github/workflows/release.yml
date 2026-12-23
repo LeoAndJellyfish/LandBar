@@ -48,6 +48,7 @@ jobs:
           name: release-win-x64
           path: |
             artifacts/release/LandBar-v*-win-x64.zip
+            artifacts/release/LandBar-plugins-v*.zip
             artifacts/release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
@@ -69,7 +70,7 @@ jobs:
         with:
           name: release-win-x64
           path: release-assets
-      - name: Publish archive and checksum
+      - name: Publish application, plugin pack and checksums
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -88,5 +89,6 @@ jobs:
               --title "LandBar $RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md"
           fi
           # A rerun may repair this workflow's unpublished draft. Published releases are immutable here.
-          gh release upload "$RELEASE_TAG" release-assets/LandBar-v*-win-x64.zip release-assets/SHA256SUMS.txt --clobber
+          gh release upload "$RELEASE_TAG" "release-assets/LandBar-$RELEASE_TAG-win-x64.zip" \
+            "release-assets/LandBar-plugins-$RELEASE_TAG.zip" release-assets/SHA256SUMS.txt --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest

@@ -12,7 +12,7 @@
     <AssemblyTitle>LandBar</AssemblyTitle>
     <Product>LandBar</Product>
     <ApplicationIcon>Assets/Brand/LandBar.ico</ApplicationIcon>
-    <Version>0.8.2</Version>
+    <Version>0.9.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../LandBar.Core/LandBar.Core.csproj" />
@@ -25,5 +25,6 @@
     <Content Include="../../samples/pixel-pet/plugin.json;../../samples/pixel-pet/plugin.ps1;../../samples/pixel-pet/README.md" Link="PluginExamples/pixel-pet/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../samples/codex-balance/plugin.json;../../samples/codex-balance/plugin.py;../../samples/codex-balance/README.md" Link="PluginExamples/codex-balance/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../samples/gemini-balance/plugin.json;../../samples/gemini-balance/plugin.py;../../samples/gemini-balance/README.md" Link="PluginExamples/gemini-balance/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../samples/screen-layout/plugin.json;../../samples/screen-layout/plugin.ps1;../../samples/screen-layout/Layout.cs;../../samples/screen-layout/Windows.cs;../../samples/screen-layout/README.md" Link="PluginExamples/screen-layout/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

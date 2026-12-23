@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published version tag to download and verify
+        description: Published application or plugin tag (vX.Y.Z or plugins-vX.Y.Z)
         required: true
-        default: v0.8.2
+        default: v0.9.0
         type: string
 
 permissions:

@@ -5,13 +5,13 @@
 ## 安装
 
 1. 安装 Python 3.10 或更高版本，确认 `py -3 --version` 可用。
-2. 安装 Antigravity CLI 1.1.11 或更高版本，用 Google 账号登录。已有 Antigravity 登录可由官方 CLI 复用。 [安装与登录](https://antigravity.google/docs/cli/getting-started/)
+2. 安装 Antigravity CLI **1.5.28 或更高版本**（兼容 `1.1.11+`），用 Google 账号登录。同一 Windows 用户下已有 Antigravity 桌面端或 IDE 登录可由官方 CLI 通过 Windows Credential Manager 统一认证层静默复用。 [安装与登录](https://antigravity.google/docs/cli/getting-started/)
 3. 在 LandBar 0.8.0 或更新版本的 **控制中心 → 插件管理** 中安装 **Gemini 额度示例**，启用插件。使用已有插件协议的版本时，也可将本目录三个文件复制到 `%LOCALAPPDATA%\LandBar\Plugins\gemini-balance`，再刷新列表并启用。
 4. 为圆环选择左侧或右侧。在 **设置 → 收缩模式** 中可单独保留 **Gemini 额度**。
 
 插件依次检查 `LANDBAR_AGY_PATH`、`%LOCALAPPDATA%\agy\bin\agy.exe` 和 PATH 中的 `agy.exe`。自定义路径需为原生可执行文件的完整路径。修改环境变量后重启 LandBar。
 
-LandBar 0.8.2 首次启动时会更新原版 0.8.0 与 0.8.1 的 Gemini 示例脚本。自行修改过的脚本可参考本目录示例更新，并在传给 `agy` 的子进程环境中保持 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。
+LandBar 0.9.0 及以上版本可通过 **控制中心 → 版本更新** 或 **插件管理 → 资源包更新** 升级未改动的官方插件。自行修改过的脚本可参考本目录示例更新，并在传给 `agy` 的子进程环境中保持 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。
 
 ## 额度与积分
 
@@ -24,7 +24,7 @@ LandBar 0.8.2 首次启动时会更新原版 0.8.0 与 0.8.1 的 Gemini 示例�
 
 ## 数据来源
 
-插件通过 `agy --print /usage --output-format json` 和 `agy --print /credits --output-format json` 读取结构化的零轮次响应。认证由官方 CLI 管理。插件仅在内存保存显示数据，发送给 LandBar 的内容限于额度视图。 [只读命令的版本说明](https://antigravity.google/docs/changelog?tab=cli#v1111)
+插件在 Antigravity CLI `1.5.28+` 上先运行 `agy --log-file <nul> login --status` 无浏览器预检登录状态；在 `1.5.22+` 上通过独立子命令 `agy --log-file <nul> usage --output-format json` 查询套餐额度（`1.1.11`–`1.5.21` 回退至 `agy --print /usage --output-format json`）；额外 AI 积分通过 `agy --print /credits --output-format json` 读取零轮次响应。认证由官方 CLI 管理。插件仅在内存保存显示数据，发送给 LandBar 的内容限于额度视图。 [只读命令的版本说明](https://antigravity.google/docs/changelog?tab=cli#v1111)
 
 查询进程沿用终端代理变量。未设置这些变量时，使用 Windows 中配置的代理。该设置的作用范围是查询进程。
 

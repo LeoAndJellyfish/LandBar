@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -29,48 +27,16 @@ public partial class MainWindow
     {
         try
         {
-            UpgradeGeminiExample(PluginsDirectory, Path.Combine(AppContext.BaseDirectory, "PluginExamples"));
+            string examples = Path.Combine(AppContext.BaseDirectory, "PluginExamples");
             ConnectPlugins(new PluginManager(PluginsDirectory));
             _plugins!.Discover();
             _ = StartEnabledPluginsAsync();
+            LoadPluginResources(examples);
         }
         catch (Exception ex)
         {
             ShowPluginHint("插件目录不可用：" + ex.GetType().Name);
             Services.AppSettings.WriteDiagnostic(ex.GetType().Name);
-        }
-    }
-
-    private static void UpgradeGeminiExample(string pluginsDirectory, string examplesDirectory)
-    {
-        string[] originalHashes =
-        [
-            "7A30DB29984D2CE3D371AA6E0A698EC89FF4421DAA44E242D48F688BFF5E41D9", // v0.8.0
-            "17E3909D4F56469A78C4C1A83C87BD9766CEF53CECD21192835B5E3F0F14F4D7", // v0.8.1
-        ];
-        string relativePath = Path.Combine("gemini-balance", "plugin.py");
-        string installed = Path.Combine(pluginsDirectory, relativePath);
-        string bundled = Path.Combine(examplesDirectory, relativePath);
-        if (!File.Exists(installed) || !File.Exists(bundled)) return;
-
-        try
-        {
-            // Match unmodified v0.8.0 and v0.8.1 scripts, including copies with Windows line endings.
-            string source = File.ReadAllText(installed).Replace("\r\n", "\n", StringComparison.Ordinal);
-            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
-            if (!originalHashes.Contains(hash, StringComparer.Ordinal)) return;
-
-            string staging = installed + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.Copy(bundled, staging);
-                File.Replace(staging, installed, null);
-            }
-            finally { File.Delete(staging); }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Services.AppSettings.WriteDiagnostic("Gemini example update: " + ex.GetType().Name);
         }
     }
 
@@ -153,13 +119,15 @@ public partial class MainWindow
     private void RenderPluginManagement()
     {
         var plugins = _plugins?.Plugins ?? Array.Empty<PluginStatus>();
-        string key = string.Join("|", plugins.Select(plugin => $"{plugin.Id}:{plugin.Name}:{plugin.Description}:{plugin.State}:{plugin.Detail}:{_changingPlugins.Contains(plugin.Id)}:{_settings.EnabledPluginIds?.Contains(plugin.Id)}"));
+        SetVisible(InstallScreenLayout, !plugins.Any(plugin => plugin.Id == "screen-layout"));
+        string key = string.Join("|", plugins.Select(plugin => $"{plugin.Id}:{plugin.Version}:{plugin.Name}:{plugin.Description}:{plugin.State}:{plugin.Detail}:{_changingPlugins.Contains(plugin.Id)}:{_settings.EnabledPluginIds?.Contains(plugin.Id)}"));
         if (key != _pluginListKey)
         {
             _pluginListKey = key;
-            PluginList.ItemsSource = plugins.Select(plugin => new
+            PluginList.ItemsSource = plugins.OrderByDescending(plugin => plugin.Id == "screen-layout").Select(plugin => new
             {
                 plugin.Id, plugin.Name, plugin.Description,
+                VersionText = plugin.Version.Length > 0 ? "v" + plugin.Version : "",
                 StatusText = PluginStateText(plugin.State) + (plugin.State is PluginState.Faulted or PluginState.Invalid ? " · " + plugin.Detail : ""),
                 ToggleText = plugin.State is PluginState.Running or PluginState.Starting || _settings.EnabledPluginIds?.Contains(plugin.Id) == true ? "停用" : "启用",
                 CanToggle = !_demo && !_changingPlugins.Contains(plugin.Id) && plugin.State != PluginState.Invalid
@@ -228,7 +196,7 @@ public partial class MainWindow
     {
         e.Handled = true;
         if (_demo) { ShowPluginHint("请结束预览后管理本地插件。"); return; }
-        try { _plugins?.Discover(); Render(); }
+        try { _plugins?.Discover(); RefreshUpdateChoices(); Render(); }
         catch (Exception ex) { ShowPluginHint("刷新失败：" + ex.GetType().Name); }
     }
 
@@ -236,40 +204,16 @@ public partial class MainWindow
     {
         e.Handled = true;
         if (_demo) { ShowPluginHint("请结束预览后安装示例。"); return; }
-        string exampleId = (sender as FrameworkElement)?.Tag as string ?? "focus-timer";
-        string[] files = exampleId switch
-        {
-            "focus-timer" or "pixel-pet" => ["plugin.json", "plugin.ps1", "README.md"],
-            "codex-balance" or "gemini-balance" => ["plugin.json", "plugin.py", "README.md"],
-            _ => []
-        };
-        if (files.Length == 0) return;
+        if ((sender as FrameworkElement)?.Tag is not string exampleId || _plugins is null) return;
+        if (_resources is null) { ShowPluginHint("插件资源缺失，请重新解压发布包或下载资源包。"); return; }
         try
         {
-            string source = Path.Combine(AppContext.BaseDirectory, "PluginExamples", exampleId);
-            string destination = Path.Combine(PluginsDirectory, exampleId);
-            if (Directory.Exists(destination))
-            { ShowPluginHint("已有同名插件，现有文件已保留。更新示例请先备份并移走原目录。"); return; }
-            if (files.Any(name => !File.Exists(Path.Combine(source, name))))
-            { ShowPluginHint("示例文件缺失，请重新解压完整发布包。"); return; }
-            Directory.CreateDirectory(PluginsDirectory);
-            string staging = Path.Combine(PluginsDirectory, ".install-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(staging);
-            try
-            {
-                foreach (string name in files) File.Copy(Path.Combine(source, name), Path.Combine(staging, name));
-                Directory.Move(staging, destination);
-            }
-            finally
-            {
-                if (Directory.Exists(staging))
-                {
-                    foreach (string name in files) File.Delete(Path.Combine(staging, name));
-                    Directory.Delete(staging);
-                }
-            }
-            _plugins?.Discover();
-            ShowPluginHint("示例已安装。点击“启用”开始运行。"); Render();
+            if (Directory.Exists(Path.Combine(_plugins.RootDirectory, exampleId)) || _plugins.Plugins.Any(p => p.Id == exampleId))
+            { ShowPluginHint("已安装同名插件。请在“资源包更新”中查看更新。"); return; }
+            _resources.Install(_plugins.RootDirectory, exampleId);
+            _plugins.Discover();
+            RefreshUpdateChoices();
+            ShowPluginHint("安装完成。点击“启用”开始运行。"); Render();
         }
         catch (Exception ex) { ShowPluginHint("安装失败：" + ex.GetType().Name); }
     }

@@ -6,6 +6,9 @@ namespace LandBar.Services;
 
 public sealed class AppSettings
 {
+    public bool CheckForUpdates { get; set; } = true;
+    public string? PluginPackVersion { get; set; }
+    public string? PluginPackSha256 { get; set; }
     public List<string> EnabledPluginIds { get; set; } = [];
     public bool EnablePluginViews { get; set; } = true;
     public Dictionary<string, string> PluginViewBindings { get; set; } = new(StringComparer.Ordinal);

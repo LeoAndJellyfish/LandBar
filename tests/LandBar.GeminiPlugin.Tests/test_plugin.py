@@ -435,6 +435,104 @@ sample.main()
         self.assertLess(time.monotonic() - start, 3)
         self.assertTrue(raised.exception.clear)
 
+    def test_cli_1528_plus_checks_login_status_and_uses_usage_subcommand(self):
+        calls = []
+
+        def runner(command, stop, timeout):
+            args = command[1:]
+            calls.append(args)
+            if args == ["--version"]:
+                return 0, b"1.6.3\n", b""
+            if args == ["--log-file", os.devnull, "login", "--status"]:
+                return 0, b"Signed in as fixture@example.invalid (Google OAuth).\n", b""
+            if args == ["--log-file", os.devnull, "usage", "--output-format", "json"]:
+                return 0, envelope("usage", USAGE), b""
+            if args[0] == "--print" and args[1] == "/credits":
+                return 0, envelope("credits", {"remaining_credits": 15}), b""
+            self.fail(f"Unexpected command: {command}")
+
+        provider = PLUGIN.Antigravity(runner, lambda: Path(sys.executable), probe=lambda stop: None)
+        snapshot = provider.fetch(threading.Event())
+        self.assertEqual("15", snapshot.credits)
+        self.assertEqual(2, len(snapshot.windows))
+        self.assertEqual([
+            ["--version"],
+            ["--log-file", os.devnull, "login", "--status"],
+            ["--log-file", os.devnull, "usage", "--output-format", "json"],
+            ["--print", "/credits", "--output-format", "json", "--print-timeout", "30s",
+             "--disable-slash-commands=false", "--log-file", os.devnull],
+        ], calls)
+
+    def test_cli_1522_to_1527_skips_login_status_and_uses_usage_subcommand(self):
+        calls = []
+
+        def runner(command, stop, timeout):
+            args = command[1:]
+            calls.append(args)
+            if args == ["--version"]:
+                return 0, b"1.5.24\n", b""
+            if args == ["--log-file", os.devnull, "usage", "--output-format", "json"]:
+                return 0, envelope("usage", USAGE), b""
+            if args[0] == "--print" and args[1] == "/credits":
+                return 0, envelope("credits", {"remaining_credits": 0}), b""
+            self.fail(f"Unexpected command: {command}")
+
+        provider = PLUGIN.Antigravity(runner, lambda: Path(sys.executable), probe=lambda stop: None)
+        snapshot = provider.fetch(threading.Event())
+        self.assertEqual("0", snapshot.credits)
+        self.assertFalse(any("login" in call for call in calls))
+        self.assertIn(["--log-file", os.devnull, "usage", "--output-format", "json"], calls)
+
+    def test_cli_1528_signed_out_clears_cached_credits_and_skips_quota_commands(self):
+        calls = []
+        signed_in = True
+
+        def runner(command, stop, timeout):
+            args = command[1:]
+            calls.append(args)
+            if args == ["--version"]:
+                return 0, b"1.6.3\n", b""
+            if args == ["--log-file", os.devnull, "login", "--status"]:
+                return (0, b"Signed in.\n", b"") if signed_in else (1, b"Not signed in.\n", b"")
+            if args == ["--log-file", os.devnull, "usage", "--output-format", "json"]:
+                return 0, envelope("usage", USAGE), b""
+            if args[0] == "--print" and args[1] == "/credits":
+                return 0, envelope("credits", {"remaining_credits": 42}), b""
+            self.fail(f"Unexpected command: {command}")
+
+        provider = PLUGIN.Antigravity(runner, lambda: Path(sys.executable), probe=lambda stop: None)
+        first = provider.fetch(threading.Event())
+        self.assertEqual("42", first.credits)
+        signed_in = False
+        calls.clear()
+        with self.assertRaises(PLUGIN.QueryError) as raised:
+            provider.fetch(threading.Event())
+        self.assertTrue(raised.exception.clear)
+        self.assertIsNone(provider.cached_credits)
+        self.assertEqual([["--log-file", os.devnull, "login", "--status"]], calls)
+
+    def test_cli_1528_api_key_status_reports_google_login_error_without_quota_commands(self):
+        calls = []
+
+        def runner(command, stop, timeout):
+            args = command[1:]
+            calls.append(args)
+            if args == ["--version"]:
+                return 0, b"1.6.3\n", b""
+            if args == ["--log-file", os.devnull, "login", "--status"]:
+                return 1, b"", b"Authenticated with Gemini API key (GEMINI_API_KEY)"
+            self.fail(f"Quota commands must not run on unsupported auth: {command}")
+
+        provider = PLUGIN.Antigravity(runner, lambda: Path(sys.executable), probe=lambda stop: None)
+        with self.assertRaises(PLUGIN.QueryError) as raised:
+            provider.fetch(threading.Event())
+        self.assertTrue(raised.exception.clear)
+        self.assertEqual("请在 Antigravity CLI 使用 Google 账号登录", str(raised.exception))
+        self.assertEqual([
+            ["--version"],
+            ["--log-file", os.devnull, "login", "--status"],
+        ], calls)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,7 @@ namespace LandBar;
 
 public partial class MainWindow : Window
 {
-    private enum IslandView { Automatic, Activity, ControlCenter, Settings, PluginSettings }
+    private enum IslandView { Automatic, Activity, ControlCenter, Settings, PluginSettings, Updates }
     private readonly IslandScheduler _liveScheduler = new();
     private IslandScheduler _scheduler;
     private readonly IslandInactivityTimer _inactivity = new();
@@ -89,6 +89,7 @@ public partial class MainWindow : Window
         PrivacyCheck.IsChecked = _settings.HideContent;
         QuietCheck.IsChecked = _settings.Quiet;
         StartupCheck.IsChecked = AppSettings.StartupEnabled;
+        AutoUpdateCheck.IsChecked = _settings.CheckForUpdates;
         ApplyAutoCollapseSetting();
         _notifications.EventReceived += Receive;
         _media.EventReceived += Receive;
@@ -139,6 +140,7 @@ public partial class MainWindow : Window
         if (!_demo)
         {
             InitializePlugins();
+            if (!_smoke && _capturePath is null) _ = RunUpdateChecksAsync();
             _ = WatchSource(() => _media.StartAsync(_stop.Token));
             _ = WatchSource(() => _notifications.StartAsync(_stop.Token));
         }
@@ -319,7 +321,7 @@ public partial class MainWindow : Window
         double width = Math.Min(availableWidth, compact ? compactWidth : _view == IslandView.ControlCenter ? 356 :
             _view is IslandView.Settings or IslandView.PluginSettings ? 400 : cards.Count > 1 ? 680 : 400);
         double height = compact ? 44 : _view == IslandView.ControlCenter ? 280 :
-            _view == IslandView.Settings ? 456 : _view == IslandView.PluginSettings ? Math.Min(456, 296 + (_plugins?.Plugins.Count ?? 0) * 76) : cards.Count == 0 ? 148 :
+            _view is IslandView.Settings or IslandView.PluginSettings ? 456 : _view == IslandView.Updates ? 432 : cards.Count == 0 ? 148 :
             cards.Any(c => c.IsPlugin && (c.PluginActions.Count > 0 || c.ProgressVisibility == Visibility.Visible)) ? 240 :
             cards.Any(c => c.IsMedia) ? 240 : 180;
         var pageOverride = PagePluginView();
@@ -353,6 +355,7 @@ public partial class MainWindow : Window
             SetVisible(ControlCenterView, targetView == IslandView.ControlCenter);
             SetVisible(SettingsScroll, targetView == IslandView.Settings);
             SetVisible(PluginManagementScroll, targetView == IslandView.PluginSettings);
+            SetVisible(UpdatesScroll, targetView == IslandView.Updates);
             SetVisible(ActivityTabNavigation, targetView == IslandView.Activity);
             SetVisible(ClearNotificationsButton, targetView == IslandView.Activity && showNotifications);
             ClearNotificationsButton.IsEnabled = history.Count > 0;
@@ -572,7 +575,7 @@ public partial class MainWindow : Window
             NavigateActivityTab(e.Delta > 0 ? -1 : 1);
             e.Handled = true; return;
         }
-        if (_view is IslandView.Settings or IslandView.ControlCenter or IslandView.PluginSettings) return;
+        if (_view is IslandView.Settings or IslandView.ControlCenter or IslandView.PluginSettings or IslandView.Updates) return;
         Navigate(e.Delta > 0 ? -1 : 1); e.Handled = true;
     }
     private void Navigate(int direction)
@@ -820,6 +823,7 @@ public partial class MainWindow : Window
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("控制中心", null, (_, _) => Dispatcher.Invoke(() => ChangeView(IslandView.ControlCenter)));
         menu.Items.Add("插件管理（内置）", null, (_, _) => Dispatcher.Invoke(OpenBuiltinPluginManagement));
+        _trayUpdates = menu.Items.Add("版本更新", null, (_, _) => Dispatcher.Invoke(OpenUpdates));
         menu.Items.Add("恢复内置界面", null, (_, _) => Dispatcher.Invoke(RestoreBuiltinViews));
         menu.Items.Add("退出", null, (_, _) => Dispatcher.Invoke(Exit));
         _tray.ContextMenuStrip = menu;
