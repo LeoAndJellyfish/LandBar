@@ -249,7 +249,9 @@ async Task ActionChecks(PluginResources bundled)
         }
     }
     await WaitFor();
-    Check(await manager.ViewActionAsync(id, "layout", "arrange"), "Dispatch the arrange action");
+    Check(manager.Views.Single(view => view.Id == "shortcut").Root.ActionId == "arrange",
+        "Shortcut widget declares direct arrange action when host advertises widgetActions");
+    Check(await manager.ViewActionAsync(id, "shortcut", "arrange"), "Dispatch arrange directly from shortcut widget");
     var row = await WaitFor("已排布 3 个窗口");
     Check(row.Children.Select(node => node.ActionId).SequenceEqual(["arrange", "undo"]),
         "Completed layout exposes the undo action");

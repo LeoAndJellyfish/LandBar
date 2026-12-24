@@ -1,7 +1,7 @@
 {
   "id": "screen-layout",
   "name": "屏幕分布",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "识别开发联调、AI 结对、文献写作与边聊边改场景，支持智能聚焦收纳、多屏溢出分流、30 秒习惯记忆与撤销。",
   "command": "powershell.exe",
   "arguments": ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "plugin.ps1"],

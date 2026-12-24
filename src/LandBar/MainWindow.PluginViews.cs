@@ -259,11 +259,24 @@ public partial class MainWindow
     private bool TryOpenDualRingHalf(DualRingSpec dual, FrameworkElement element, System.Windows.Input.MouseEventArgs e) =>
         TryOpenDualRingHalf(dual, e.GetPosition(element).X, element.ActualWidth);
 
+    private bool TryInvokeDirectWidgetAction(PluginView? view)
+    {
+        if (view is not { Root.DualRing: null, Root.ActionId: { } action } || _plugins is null) return false;
+        RecordInteraction();
+        _ = _plugins.ViewActionAsync(view.PluginId, view.Id, action);
+        return true;
+    }
+
     private void PluginIdle_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         if (sender is PluginViewPresenter { View.Root.DualRing: { } dual } presenter)
         {
             if (!TryOpenDualRingHalf(dual, presenter, e)) OpenActivity();
+            e.Handled = true;
+            return;
+        }
+        if (sender is PluginViewPresenter { View: { } directView } && TryInvokeDirectWidgetAction(directView))
+        {
             e.Handled = true;
             return;
         }

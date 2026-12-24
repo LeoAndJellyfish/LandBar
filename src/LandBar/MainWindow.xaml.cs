@@ -563,6 +563,12 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (_view == IslandView.Automatic && _scheduler.TotalCount == 0 &&
+            TryInvokeDirectWidgetAction(_standaloneComponent?.View))
+        {
+            e.Handled = true;
+            return;
+        }
         OpenActivity();
         e.Handled = true;
     }

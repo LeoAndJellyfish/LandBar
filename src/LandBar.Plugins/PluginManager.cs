@@ -189,7 +189,7 @@ public sealed class PluginManager : IDisposable, IAsyncDisposable
         try
         {
             if (!await WriteAsync(runtime, new { type = "hello", protocolVersion = PluginProtocol.Version,
-                features = new[] { "cards", "views", "contexts", "tabs", "sprites", "widgetPlacement", "standaloneWidgets" } }).ConfigureAwait(false))
+                features = new[] { "cards", "views", "contexts", "tabs", "sprites", "widgetPlacement", "standaloneWidgets", "widgetActions" } }).ConfigureAwait(false))
                 return false;
             return await runtime.Ready.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         }

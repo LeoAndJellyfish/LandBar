@@ -107,8 +107,13 @@ internal static partial class PluginProtocol
         string? actionId = OptionalText(json, "actionId", 64);
         if (type == "button" && (actionId is null || !Identifier().IsMatch(actionId)))
             throw new InvalidDataException("插件页面按钮必须包含有效的 actionId。");
-        if (type != "button" && actionId is not null)
-            throw new InvalidDataException("仅 button 节点支持 actionId。");
+        if (type is "sprite" or "ring")
+        {
+            if (actionId is not null && !Identifier().IsMatch(actionId))
+                throw new InvalidDataException("插件页面节点 actionId 无效。");
+        }
+        else if (type != "button" && actionId is not null)
+            throw new InvalidDataException("仅 button、sprite 和 ring 节点支持 actionId。");
         var children = new List<PluginNode>();
         if (json.TryGetProperty("children", out var childValues))
         {
@@ -213,5 +218,5 @@ internal static partial class PluginProtocol
         left.Fps == right.Fps && left.Palette.SequenceEqual(right.Palette) && left.Frames.SequenceEqual(right.Frames);
 
     internal static bool HasViewAction(PluginNode node, string actionId) =>
-        node.Type == "button" && node.ActionId == actionId || node.Children.Any(child => HasViewAction(child, actionId));
+        node.ActionId is not null && node.ActionId == actionId || node.Children.Any(child => HasViewAction(child, actionId));
 }

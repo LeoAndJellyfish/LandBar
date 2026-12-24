@@ -28,6 +28,7 @@ internal static class Program
         if (args.Contains("--view-fixture")) return Fixture().GetAwaiter().GetResult();
         int dualIndex = Array.IndexOf(args, "--dual-ring-fixture");
         if (dualIndex >= 0 && dualIndex + 1 < args.Length) return DualRingFixture(args[dualIndex + 1]).GetAwaiter().GetResult();
+        if (args.Contains("--direct-widget-fixture")) return DirectWidgetFixture().GetAwaiter().GetResult();
         string output = Path.GetFullPath(args.FirstOrDefault(argument => !argument.StartsWith("--", StringComparison.Ordinal)) ?? "artifacts/plugin-views-smoke");
         Directory.CreateDirectory(output);
         string settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LandBar", "settings.json");
@@ -106,6 +107,54 @@ internal static class Program
         {
             using var document = JsonDocument.Parse(incoming);
             if (document.RootElement.GetProperty("type").GetString() == "shutdown") return 0;
+        }
+        return 0;
+    }
+
+    private static async Task<int> DirectWidgetFixture()
+    {
+        Console.InputEncoding = new UTF8Encoding(false); Console.OutputEncoding = new UTF8Encoding(false);
+        string? line = await Console.In.ReadLineAsync();
+        if (line is null) return 1;
+        using (var hello = JsonDocument.Parse(line))
+            if (hello.RootElement.GetProperty("type").GetString() != "hello") return 1;
+        int runs = 0;
+        void Send(object message) { Console.WriteLine(JsonSerializer.Serialize(message)); Console.Out.Flush(); }
+        void SendTab() => Send(new
+        {
+            type = "view", id = "layout", slot = "activity.tab", title = "屏幕分布",
+            root = new
+            {
+                type = "column", width = 320, height = 100, padding = 12, spacing = 8,
+                children = new object[] { new { type = "text", text = $"已触发 {runs}", fontSize = 16, color = "#F2F2F4" } }
+            }
+        });
+        string frame = new string('1', 16);
+        Send(new { type = "hello", protocolVersion = 1 });
+        SendTab();
+        Send(new
+        {
+            type = "view", id = "shortcut", slot = "idle.widget", title = "屏幕分布", allowStandalone = true,
+            placement = new { defaultSide = "right", allowedSides = new[] { "left", "right" } },
+            root = new
+            {
+                type = "sprite", width = 24, height = 24, pixelWidth = 4, pixelHeight = 4,
+                actionId = "arrange", text = "屏幕分布 · 点击立即智能排布",
+                palette = new[] { "#00000000", "#BEDDC9" }, frames = new[] { frame }, fps = 1
+            }
+        });
+        while (await Console.In.ReadLineAsync() is { } incoming)
+        {
+            using var document = JsonDocument.Parse(incoming);
+            var root = document.RootElement;
+            string? type = root.GetProperty("type").GetString();
+            if (type == "shutdown") return 0;
+            if (type == "viewAction" && root.GetProperty("viewId").GetString() == "shortcut" &&
+                root.GetProperty("actionId").GetString() == "arrange")
+            {
+                runs++;
+                SendTab();
+            }
         }
         return 0;
     }
@@ -571,6 +620,63 @@ internal static class Program
             _settings.ShrinkComponent = "builtin:clock";
             _settings.PluginViewBindings.Clear();
             Set("_sessions", Array.Empty<MediaSessionSnapshot>());
+            await DirectWidgetActionScenarios(root);
+        }
+
+        private async Task DirectWidgetActionScenarios(string root)
+        {
+            string folder = Path.Combine(root, "direct-layout");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "plugin.json"), JsonSerializer.Serialize(new
+            {
+                id = "direct-layout", name = "直达排布测试", version = "1.0.0", description = "侧边与收缩图标直达动作测试",
+                command = Environment.ProcessPath!, arguments = new[] { "--direct-widget-fixture" }, protocolVersion = 1
+            }));
+            _settings.PluginViewBindings.Clear();
+            _settings.EnablePluginViews = true;
+            _settings.ShrinkMode = false;
+            _manager!.Discover();
+            Check(await _manager.StartAsync("direct-layout"), "Direct-action widget provider starts cleanly");
+            await Until(() => _manager.Views.Count == 2);
+            const string shortcutKey = "view:direct-layout:shortcut";
+            Check(Assign(shortcutKey, "right"), "Direct-action shortcut binds to the right side");
+            Invoke("Collapse"); Render(); await Settle();
+
+            var right = Presenter("PluginIdleRight");
+            Check(right.Background is SolidColorBrush { Color.A: 0 } &&
+                right.ToolTip as string == "屏幕分布 · 点击立即智能排布",
+                "Direct-action shortcut uses transparent solid hit-testing and displays its tooltip");
+            var click = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonUpEvent };
+            Invoke("PluginIdle_Click", right, click);
+            await Until(() => Texts(_manager.Views.Single(v => v.Id == "layout").Root).Contains("已触发 1"));
+            await Settle();
+            Check(Get("_view")!.ToString() == "Automatic" &&
+                Element<FrameworkElement>("CompactView").IsVisible &&
+                !Element<FrameworkElement>("ActivityView").IsVisible,
+                "Clicking the side shortcut triggers its action directly without expanding the detail page");
+
+            _settings.ShrinkMode = true;
+            _settings.ShrinkComponent = shortcutKey;
+            Invoke("Collapse"); Render(); await Settle();
+            var shrinkClick = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonUpEvent };
+            Invoke("ToggleActivity_Click", Element<FrameworkElement>("CompactView"), shrinkClick);
+            await Until(() => Texts(_manager.Views.Single(v => v.Id == "layout").Root).Contains("已触发 2"));
+            await Settle();
+            Check(Get("_view")!.ToString() == "Automatic" &&
+                Element<FrameworkElement>("CompactView").IsVisible &&
+                !Element<FrameworkElement>("ActivityView").IsVisible,
+                "Clicking the shrink-mode shortcut capsule triggers its action directly without expanding");
+            Invoke("OpenActivity"); await Settle();
+            Check(Get("_view")!.ToString() == "Activity" &&
+                (string?)Get("_activePluginTabKey") == "view:direct-layout:layout",
+                "OpenActivity still reaches the detail tab when invoked explicitly");
+
+            await _manager.StopAsync("direct-layout");
+            _settings.ShrinkMode = false;
+            _settings.ShrinkComponent = "builtin:clock";
+            _settings.PluginViewBindings.Clear();
         }
 
         private async Task PlacementScenarios()

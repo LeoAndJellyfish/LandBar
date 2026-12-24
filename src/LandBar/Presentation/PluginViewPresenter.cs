@@ -30,6 +30,13 @@ public sealed class PluginViewPresenter : Border, IDisposable
         MaxWidth = maximumWidth;
         MaxHeight = maximumHeight <= 36 ? maximumHeight : double.PositiveInfinity;
         ClipToBounds = true;
+        Background = Brushes.Transparent;
+        if (view is not null && maximumHeight <= 36 && view.Root.DualRing is null)
+        {
+            string? tip = !string.IsNullOrEmpty(view.Root.Text) ? view.Root.Text : view.Title;
+            ToolTip = string.IsNullOrEmpty(tip) ? null : tip;
+        }
+        else ToolTip = null;
         Child = view is null ? null : Build(view.Root, maximumWidth, maximumHeight <= 36 ? maximumHeight : 420);
     }
 

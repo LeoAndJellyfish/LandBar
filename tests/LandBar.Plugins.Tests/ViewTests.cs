@@ -20,6 +20,12 @@ internal static class ViewTests
         var sprite = manager.Views.Single(view => view.Id == "pixels").Root.Sprite!;
         Equal(2, sprite.PixelWidth); Equal(2, sprite.PixelHeight); Equal(2, sprite.Frames.Count);
         Equal("#00000000", sprite.Palette[0]); Equal(6.0, sprite.Fps);
+        Equal("tap", manager.Views.Single(view => view.Id == "pixels").Root.ActionId);
+        Equal("peek", manager.Views.Single(view => view.Id == "ring").Root.ActionId);
+        True(await manager.ViewActionAsync("views", "pixels", "tap"));
+        True(await manager.ViewActionAsync("views", "ring", "peek"));
+        True(!await manager.ViewActionAsync("views", "pixels", "unknown"));
+        await Until(() => manager.Views.Single(view => view.Id == "panel").Root.Children[0].Text == "peek");
         True(!await manager.ViewActionAsync("views", "missing", "refresh"));
         True(!await manager.ViewActionAsync("views", "panel", "unknown"));
         True(await manager.ViewActionAsync("views", "panel", "refresh"));
@@ -79,7 +85,8 @@ internal static class ViewTests
     internal static async Task Validation()
     {
         foreach (string issue in new[] { "slot", "node", "field", "color", "width", "height", "font", "weight", "align", "ring", "button",
-                     "leafchildren", "nodeid", "duplicateid", "duplicatefield", "spacing", "padding", "thickness", "childrenkind" })
+                     "leafchildren", "nodeid", "duplicateid", "duplicatefield", "spacing", "padding", "thickness", "childrenkind",
+                     "spriteaction", "textaction" })
             await Invalid("view-invalid-" + issue);
     }
 
@@ -420,6 +427,8 @@ internal static class ViewFixture
                     case "padding": node["padding"] = -1; break;
                     case "thickness": node["thickness"] = 17; break;
                     case "childrenkind": node["type"] = "column"; node["children"] = "not-array"; break;
+                    case "spriteaction": node = Sprite(); node["actionId"] = "../../bad"; break;
+                    case "textaction": node["actionId"] = "tap"; break;
                     case "duplicateid": node = new() { ["type"] = "row", ["children"] = new[] { new { type = "text", id = "same" }, new { type = "text", id = "same" } } }; break;
                 }
                 await View(node, issue == "slot" ? "undeclared.slot" : "plugins.page");
@@ -472,8 +481,9 @@ internal static class ViewFixture
         }
         await Send(new { type = "upsert", id = "legacy", title = "旧卡片", body = "仍然可用" });
         await View(Panel());
-        await View(Sprite(), "idle.left", "pixels");
-        await View(new { type = "ring", value = 0.75, text = "75%" }, "idle.right", "ring");
+        var clickableSprite = Sprite(); clickableSprite["actionId"] = "tap";
+        await View(clickableSprite, "idle.left", "pixels");
+        await View(new { type = "ring", value = 0.75, text = "75%", actionId = "peek" }, "idle.right", "ring");
         while (await Console.In.ReadLineAsync() is { } line)
         {
             using var json = JsonDocument.Parse(line);
@@ -486,8 +496,16 @@ internal static class ViewFixture
             }
             if (root.GetProperty("type").GetString() == "viewAction")
             {
-                if (root.GetProperty("viewId").GetString() != "panel") return 12;
-                switch (root.GetProperty("actionId").GetString())
+                string viewId = root.GetProperty("viewId").GetString()!;
+                string actionId = root.GetProperty("actionId").GetString()!;
+                if (viewId is "pixels" or "ring")
+                {
+                    if ((viewId == "pixels" && actionId != "tap") || (viewId == "ring" && actionId != "peek")) return 13;
+                    await View(Panel(actionId));
+                    continue;
+                }
+                if (viewId != "panel") return 12;
+                switch (actionId)
                 {
                     case "refresh": await View(Panel("已刷新")); break;
                     case "duplicate": await View(Panel()); break;

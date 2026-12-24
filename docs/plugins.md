@@ -94,7 +94,7 @@ PowerShell 示例中的 `-ExecutionPolicy Bypass` 作用于该子进程。开发
 启动后，宿主首先发送：
 
 ```json
-{"type":"hello","protocolVersion":1,"features":["cards","views","contexts","tabs","sprites","widgetPlacement","standaloneWidgets"]}
+{"type":"hello","protocolVersion":1,"features":["cards","views","contexts","tabs","sprites","widgetPlacement","standaloneWidgets","widgetActions"]}
 ```
 
 插件须在 5 秒内回复相同的协议版本，之后再提交卡片或视图：
@@ -103,7 +103,7 @@ PowerShell 示例中的 `-ExecutionPolicy Bypass` 作用于该子进程。开发
 {"type":"hello","protocolVersion":1}
 ```
 
-宿主同时设置环境变量 `LANDBAR_PROTOCOL_VERSION=1`。插件运行期间应持续读取标准输入，及时处理操作和退出请求。宿主 `features` 列出可用扩展；使用声明式界面的插件可先检查 `views` 和 `tabs`，侧边位置声明对应 `widgetPlacement`，收缩模式的独立组件对应 `standaloneWidgets`。较早宿主省略该字段时，插件可回退至卡片接口。
+宿主同时设置环境变量 `LANDBAR_PROTOCOL_VERSION=1`。插件运行期间应持续读取标准输入，及时处理操作和退出请求。宿主 `features` 列出可用扩展；使用声明式界面的插件可先检查 `views` 和 `tabs`，侧边位置声明对应 `widgetPlacement`，收缩模式的独立组件对应 `standaloneWidgets`，`idle.*` 图标节点直接触发操作对应 `widgetActions`（允许在 `sprite` 或 `ring` 根节点声明可选 `actionId`，单击图标时直接向该视图发送 `viewAction` 而跳过展开活动页）。较早宿主省略该字段时，插件可回退至卡片或打开标签页。
 
 ## 声明式视图与独立标签
 

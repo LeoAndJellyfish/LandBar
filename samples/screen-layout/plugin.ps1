@@ -9,8 +9,8 @@ $hasSmart = $false
 $lastStatus = '优先前台窗口，保留最小化状态'
 
 # A single static frame doubles as the optional compact shortcut and the tab icon.
-function New-LayoutIcon([int]$Size) {
-    return @{
+function New-LayoutIcon([int]$Size, [string]$ActionId = '', [string]$Tooltip = '') {
+    $icon = @{
         type = 'sprite'; width = $Size; height = $Size; pixelWidth = 16; pixelHeight = 16
         palette = @('#00000000', '#BEDDC9', '#779084', '#95B4A3')
         frames = @((
@@ -24,6 +24,9 @@ function New-LayoutIcon([int]$Size) {
             '0000000000000000'
         ))
     }
+    if ($ActionId) { $icon.actionId = $ActionId }
+    if ($Tooltip) { $icon.text = $Tooltip }
+    return $icon
 }
 
 function Send-LayoutTab([string]$Status) {
@@ -100,20 +103,26 @@ try {
             Add-Type -TypeDefinition ($source -join [Environment]::NewLine) -ReferencedAssemblies System.Drawing
             $arranger = [LandBar.ScreenLayout.WindowArranger]::new()
             $hasSmart = $null -ne $arranger.PSObject.Properties['FocusMode']
+            $supportsWidgetActions = $null -ne $message.PSObject.Properties['features'] -and ($message.features -contains 'widgetActions')
             $writer.WriteLine('{"type":"hello","protocolVersion":1}')
             if ($hasSmart) { Send-LayoutTab '自动识别场景并聚焦核心窗口' }
             else { Send-LayoutTab '优先前台窗口，保留最小化状态' }
+            $shortcutRoot = if ($supportsWidgetActions) {
+                New-LayoutIcon 24 'arrange' '屏幕分布 · 点击立即智能排布'
+            } else {
+                New-LayoutIcon 24
+            }
             $widget = @{
                 type = 'view'; id = 'shortcut'; title = '屏幕分布'; slot = 'idle.widget'
                 placement = @{ defaultSide = 'right'; allowedSides = @('left', 'right') }
-                root = (New-LayoutIcon 24)
+                root = $shortcutRoot
             }
             $writer.WriteLine(($widget | ConvertTo-Json -Depth 8 -Compress))
         }
         elseif ($null -ne $arranger -and $message.type -eq 'context' -and $message.slot -eq 'activity.tab') {
             Send-LayoutTab $lastStatus
         }
-        elseif ($null -ne $arranger -and $message.type -eq 'viewAction' -and $message.viewId -eq 'layout') {
+        elseif ($null -ne $arranger -and $message.type -eq 'viewAction' -and ($message.viewId -eq 'layout' -or $message.viewId -eq 'shortcut')) {
             try {
                 if ($message.actionId -eq 'arrange') { Send-LayoutTab ($arranger.Arrange()) }
                 elseif ($message.actionId -eq 'undo' -and $arranger.CanUndo) { Send-LayoutTab ($arranger.Undo()) }
