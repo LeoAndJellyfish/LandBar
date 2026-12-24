@@ -202,7 +202,7 @@ internal static partial class PluginProtocol
         left.FontSize == right.FontSize && left.Weight == right.Weight && left.Align == right.Align &&
         left.Spacing == right.Spacing && left.Padding == right.Padding && left.CornerRadius == right.CornerRadius &&
         left.Value == right.Value && left.TrackColor == right.TrackColor && left.Thickness == right.Thickness &&
-        left.ActionId == right.ActionId && SameSprite(left.Sprite, right.Sprite) &&
+        left.ActionId == right.ActionId && SameSprite(left.Sprite, right.Sprite) && left.DualRing == right.DualRing &&
         left.Children.Count == right.Children.Count && left.Children.Zip(right.Children).All(pair => SameNode(pair.First, pair.Second));
 
     internal static bool SamePlacement(PluginPlacement? left, PluginPlacement? right) => left is null ? right is null :

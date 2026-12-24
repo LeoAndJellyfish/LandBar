@@ -79,6 +79,34 @@ public sealed class PluginViewPresenter : Border, IDisposable
                 element = button;
                 break;
             case "ring":
+                if (node.DualRing is { } dual)
+                {
+                    double dualWidth = node.Width ?? 30;
+                    double dualHeight = Math.Min(node.Height ?? node.Width ?? 30, availableHeight);
+                    var dualGrid = new Grid
+                    {
+                        Width = dualWidth, Height = dualHeight,
+                        Background = Brushes.Transparent, ToolTip = dual.Tooltip
+                    };
+                    System.Windows.Automation.AutomationProperties.SetName(dualGrid, dual.Tooltip);
+                    dualGrid.Children.Add(new PluginDualRing
+                    {
+                        LeftValue = dual.LeftValue, RightValue = dual.RightValue, Thickness = node.Thickness,
+                        LeftForeground = ColorBrush(dual.LeftColor, "#BEDDC9"),
+                        LeftTrack = ColorBrush(dual.LeftTrackColor, "#292D30"),
+                        RightForeground = ColorBrush(dual.RightColor, "#B7C8FF"),
+                        RightTrack = ColorBrush(dual.RightTrackColor, "#292D38")
+                    });
+                    dualGrid.Children.Add(new PluginDualRingLabel
+                    {
+                        TopText = dual.LeftText, BottomText = dual.RightText,
+                        TopForeground = ColorBrush(dual.LeftColor, "#BEDDC9"),
+                        BottomForeground = ColorBrush(dual.RightColor, "#B7C8FF"),
+                        AccessibleText = dual.Tooltip
+                    });
+                    element = dualGrid;
+                    break;
+                }
                 var ring = new Grid { Width = node.Width ?? 32, Height = Math.Min(node.Height ?? node.Width ?? 32, availableHeight) };
                 ring.Children.Add(new PluginRing { Value = node.Value ?? 0, Thickness = node.Thickness,
                     Foreground = ColorBrush(node.Color, "#BEDDC9"), Track = ColorBrush(node.TrackColor, "#292D30") });
@@ -183,6 +211,118 @@ public sealed class PluginRing : FrameworkElement
                 new Size(radius, radius), 0, Value > 0.5, SweepDirection.Clockwise, true, false);
         }
         geometry.Freeze(); context.DrawGeometry(null, pen, geometry);
+    }
+}
+
+/// <summary>Renders left and right semi-arcs with top/bottom gaps so two quotas share one compact ring.</summary>
+public sealed class PluginDualRing : FrameworkElement
+{
+    public double LeftValue { get; init; }
+    public double RightValue { get; init; }
+    public double Thickness { get; init; } = 2.6;
+    public Brush LeftForeground { get; init; } = Brushes.White;
+    public Brush LeftTrack { get; init; } = Brushes.DimGray;
+    public Brush RightForeground { get; init; } = Brushes.White;
+    public Brush RightTrack { get; init; } = Brushes.DimGray;
+
+    protected override void OnRender(DrawingContext context)
+    {
+        double radius = Math.Max(0, (Math.Min(ActualWidth, ActualHeight) - Thickness) / 2.0);
+        if (radius <= 0) return;
+        var center = new Point(ActualWidth / 2.0, ActualHeight / 2.0);
+        DrawArc(context, center, radius, 195.0, 345.0, SweepDirection.Clockwise, LeftTrack);
+        DrawArc(context, center, radius, 165.0, 15.0, SweepDirection.Counterclockwise, RightTrack);
+        double left = Math.Clamp(LeftValue, 0, 1);
+        if (left > 0) DrawArc(context, center, radius, 195.0, 195.0 + Math.Max(3.0, 150.0 * left), SweepDirection.Clockwise, LeftForeground);
+        double right = Math.Clamp(RightValue, 0, 1);
+        if (right > 0) DrawArc(context, center, radius, 165.0, 165.0 - Math.Max(3.0, 150.0 * right), SweepDirection.Counterclockwise, RightForeground);
+    }
+
+    private void DrawArc(DrawingContext context, Point center, double radius, double startDeg, double endDeg,
+        SweepDirection direction, Brush brush)
+    {
+        var pen = new Pen(brush, Thickness) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        pen.Freeze();
+        var geometry = new StreamGeometry();
+        using (var drawing = geometry.Open())
+        {
+            drawing.BeginFigure(PointAt(center, radius, startDeg), false, false);
+            drawing.ArcTo(PointAt(center, radius, endDeg), new Size(radius, radius), 0, false, direction, true, false);
+        }
+        geometry.Freeze();
+        context.DrawGeometry(null, pen, geometry);
+    }
+
+    private static Point PointAt(Point center, double radius, double degrees)
+    {
+        double radians = degrees * Math.PI / 180.0;
+        return new Point(center.X + radius * Math.Sin(radians), center.Y - radius * Math.Cos(radians));
+    }
+}
+
+/// <summary>Stacks two ink-centered numerals vertically inside a merged dual ring.</summary>
+public sealed class PluginDualRingLabel : FrameworkElement
+{
+    public string TopText { get; init; } = "";
+    public string BottomText { get; init; } = "";
+    public Brush TopForeground { get; init; } = Brushes.White;
+    public Brush BottomForeground { get; init; } = Brushes.White;
+    public double BaseFontSize { get; init; } = 8.6;
+    public double CompactFontSize { get; init; } = 7.8;
+    public double LineGap { get; init; } = 2.0;
+    public string AccessibleText { get; init; } = "";
+
+    protected override void OnRender(DrawingContext context)
+    {
+        double side = Math.Min(ActualWidth, ActualHeight);
+        double scale = side > 0 ? side / 30.0 : 1.0;
+        var typeface = new Typeface(TextElement.GetFontFamily(this), TextElement.GetFontStyle(this),
+            FontWeights.SemiBold, TextElement.GetFontStretch(this));
+        double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var topText = BuildText(TopText, typeface, TopForeground, scale, ppd);
+        var bottomText = BuildText(BottomText, typeface, BottomForeground, scale, ppd);
+        var topInk = topText is null ? Rect.Empty : topText.BuildGeometry(new Point()).Bounds;
+        var bottomInk = bottomText is null ? Rect.Empty : bottomText.BuildGeometry(new Point()).Bounds;
+        bool hasTop = topText is not null && !topInk.IsEmpty;
+        bool hasBottom = bottomText is not null && !bottomInk.IsEmpty;
+        if (hasTop && hasBottom)
+        {
+            double gap = LineGap * scale;
+            double totalHeight = topInk.Height + gap + bottomInk.Height;
+            double topY = (ActualHeight - totalHeight) / 2.0;
+            context.DrawText(topText!, new Point((ActualWidth - topInk.Width) / 2.0 - topInk.X, topY - topInk.Y));
+            context.DrawText(bottomText!, new Point((ActualWidth - bottomInk.Width) / 2.0 - bottomInk.X, topY + topInk.Height + gap - bottomInk.Y));
+        }
+        else if (hasTop)
+        {
+            context.DrawText(topText!, new Point((ActualWidth - topInk.Width) / 2.0 - topInk.X, (ActualHeight - topInk.Height) / 2.0 - topInk.Y));
+        }
+        else if (hasBottom)
+        {
+            context.DrawText(bottomText!, new Point((ActualWidth - bottomInk.Width) / 2.0 - bottomInk.X, (ActualHeight - bottomInk.Height) / 2.0 - bottomInk.Y));
+        }
+    }
+
+    private FormattedText? BuildText(string value, Typeface typeface, Brush foreground, double scale, double ppd)
+    {
+        if (string.IsNullOrEmpty(value)) return null;
+        double fontSize = (value.Length >= 3 ? CompactFontSize : BaseFontSize) * scale;
+        return new FormattedText(value, CultureInfo.CurrentUICulture, FlowDirection, typeface, fontSize, foreground, ppd);
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        InvalidateVisual();
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new DualRingLabelAutomationPeer(this);
+
+    private sealed class DualRingLabelAutomationPeer(PluginDualRingLabel owner) : FrameworkElementAutomationPeer(owner)
+    {
+        protected override string GetClassNameCore() => nameof(PluginDualRingLabel);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Text;
+        protected override string GetNameCore() => ((PluginDualRingLabel)Owner).AccessibleText;
     }
 }
 

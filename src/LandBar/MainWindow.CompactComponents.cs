@@ -31,6 +31,30 @@ public partial class MainWindow
                 ? source + " · " + view.Id : source);
             result.Add(new(view.StableKey, title, !_exampleMode && _settings.EnablePluginViews, view));
         }
+        var ringViews = views.Where(view => PluginViewPlacement.CanUseStandalone(view) && IsMergeableRingWidget(view)).ToArray();
+        var addedPairs = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < ringViews.Length && addedPairs.Count < 6; i++)
+        for (int j = i + 1; j < ringViews.Length && addedPairs.Count < 6; j++)
+        {
+            if (ringViews[i].PluginId == ringViews[j].PluginId) continue;
+            var ordered = OrderMergedRings(ringViews[i], ringViews[j]);
+            string mergedKey = $"merged:{ordered.Left.StableKey}|{ordered.Right.StableKey}";
+            if (!addedPairs.Add(mergedKey)) continue;
+            var mergedView = ComposeMergedRingView("idle.widget", ordered.Left, ordered.Right, views);
+            result.Add(new(mergedKey, mergedView.Title!, !_exampleMode && _settings.EnablePluginViews, mergedView));
+        }
+        if (PreferredCompactComponentKey.StartsWith("merged:", StringComparison.Ordinal) &&
+            result.All(component => component.Key != PreferredCompactComponentKey))
+        {
+            var pairKeys = PreferredCompactComponentKey["merged:".Length..].Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (pairKeys.Length == 2)
+            {
+                var live = ringViews.FirstOrDefault(view => view.StableKey == pairKeys[0] || view.StableKey == pairKeys[1]);
+                if (live is not null)
+                    result.Add(new(PreferredCompactComponentKey, WidgetDisplayTitle(live, views) + "（另一项暂不可用）",
+                        !_exampleMode && _settings.EnablePluginViews, live));
+            }
+        }
         return result;
     }
 

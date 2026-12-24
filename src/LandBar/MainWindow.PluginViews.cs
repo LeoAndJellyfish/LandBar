@@ -18,6 +18,7 @@ public partial class MainWindow
     private string _pluginChoicesKey = "";
     private bool _forceBuiltinPluginManagement;
     private readonly Dictionary<string, string> _pluginContextKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (PluginView Left, PluginView Right, string LeftTitle, string RightTitle, PluginView Merged)> _mergedRingCache = new(StringComparer.Ordinal);
     private readonly PluginViewPresenter _measureLeft = new(), _measureRight = new(), _measureCenter = new();
     private CompactWidgetLayout _compactLayout = CompactWidgetLayout.Calculate(680, 112, 0, 0);
     private IReadOnlyList<PluginView> CurrentPluginViews => _exampleMode || !_settings.EnablePluginViews
@@ -37,16 +38,126 @@ public partial class MainWindow
         return BoundPluginView(slot, CurrentPluginViews);
     }
 
+    private static bool IsMergeableRingWidget(PluginView view) =>
+        PluginViewPlacement.IsSideWidget(view) && view.Root.Type == "ring";
+
+    private static bool CanMergeSideRings(PluginView first, PluginView second, string side) =>
+        first.StableKey != second.StableKey && first.PluginId != second.PluginId &&
+        IsMergeableRingWidget(first) && IsMergeableRingWidget(second) &&
+        PluginViewPlacement.SupportsSide(first, side) && PluginViewPlacement.SupportsSide(second, side);
+
+    private static (PluginView Left, PluginView Right) OrderMergedRings(PluginView first, PluginView second) =>
+        first.PluginId == "gemini-balance" && second.PluginId == "codex-balance" ? (second, first) : (first, second);
+
+    private IReadOnlyList<string> PersistedSlotKeys(string slot)
+    {
+        if (_settings.PluginViewBindings?.TryGetValue(slot, out var raw) != true || string.IsNullOrWhiteSpace(raw))
+            return Array.Empty<string>();
+        int limit = slot is "idle.left" or "idle.right" ? 2 : 1;
+        return raw.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal).Take(limit).ToArray();
+    }
+
+    private void SetPersistedSlotKeys(string slot, IReadOnlyList<string> keys)
+    {
+        _settings.PluginViewBindings ??= new(StringComparer.Ordinal);
+        if (keys.Count == 0) _settings.PluginViewBindings.Remove(slot);
+        else _settings.PluginViewBindings[slot] = string.Join("|", keys);
+    }
+
+    private IReadOnlyList<PluginView> BoundPluginViews(string slot, IReadOnlyList<PluginView> views)
+    {
+        var keys = PersistedSlotKeys(slot);
+        if (keys.Count == 0) return Array.Empty<PluginView>();
+        if (slot is not ("idle.left" or "idle.right"))
+        {
+            var single = views.FirstOrDefault(view => view.StableKey == keys[0] && PluginViewPlacement.CanUseSlot(view, slot));
+            return single is null ? Array.Empty<PluginView>() : new[] { single };
+        }
+        string side = slot[5..];
+        string other = slot == "idle.left" ? "idle.right" : "idle.left";
+        var otherKeys = PersistedSlotKeys(other);
+        var resolved = new List<PluginView>(2);
+        foreach (string key in keys)
+        {
+            var view = views.FirstOrDefault(item => item.StableKey == key && PluginViewPlacement.CanUseSlot(item, slot));
+            if (view is null) continue;
+            // Recover duplicate persisted bindings without rendering the same widget twice.
+            if (otherKeys.Contains(key, StringComparer.Ordinal) && PluginViewPlacement.CanUseSlot(view, other) &&
+                PluginViewPlacement.DefaultSide(view) != side) continue;
+            resolved.Add(view);
+        }
+        if (resolved.Count == 2)
+        {
+            if (CanMergeSideRings(resolved[0], resolved[1], side))
+            {
+                var ordered = OrderMergedRings(resolved[0], resolved[1]);
+                return new[] { ordered.Left, ordered.Right };
+            }
+            return new[] { resolved[0] };
+        }
+        return resolved;
+    }
+
     private PluginView? BoundPluginView(string slot, IReadOnlyList<PluginView> views)
     {
-        if (_settings.PluginViewBindings?.TryGetValue(slot, out var key) != true) return null;
-        var view = views.FirstOrDefault(view => view.StableKey == key && PluginViewPlacement.CanUseSlot(view, slot));
-        if (view is null || slot is not ("idle.left" or "idle.right")) return view;
-        string other = slot == "idle.left" ? "idle.right" : "idle.left";
-        // Recover duplicate persisted bindings without rendering the same widget twice.
-        if (_settings.PluginViewBindings.GetValueOrDefault(other) == key && PluginViewPlacement.CanUseSlot(view, other) &&
-            PluginViewPlacement.DefaultSide(view) != slot[5..]) return null;
-        return view;
+        var bound = BoundPluginViews(slot, views);
+        return bound.Count switch
+        {
+            0 => null,
+            1 => bound[0],
+            _ => ComposeMergedRingView(slot, bound[0], bound[1], views)
+        };
+    }
+
+    private string WidgetDisplayTitle(PluginView view, IReadOnlyList<PluginView> views)
+    {
+        string name = _plugins?.Plugins.FirstOrDefault(plugin => plugin.Id == view.PluginId)?.Name ?? view.PluginId;
+        return view.Title ?? (views.Count(other => other.PluginId == view.PluginId && PluginViewPlacement.IsSideWidget(other)) > 1
+            ? name + " · " + view.Id : name);
+    }
+
+    private static string CompactDualRingText(string raw)
+    {
+        string value = raw.Trim();
+        if (value.Length == 0) return "—";
+        if (value.Length > 1 && value.EndsWith('%')) value = value[..^1].Trim();
+        if (value.Length == 0) return "—";
+        return value.Length <= 3 ? value : value[..3];
+    }
+
+    private static string QuotaTooltipValue(string raw)
+    {
+        string value = raw.Trim();
+        if (value.Length == 0 || value == "—") return "—";
+        return value.EndsWith('%') ? value : value + "%";
+    }
+
+    private PluginView ComposeMergedRingView(string slot, PluginView leftView, PluginView rightView, IReadOnlyList<PluginView> allViews)
+    {
+        string leftTitle = WidgetDisplayTitle(leftView, allViews);
+        string rightTitle = WidgetDisplayTitle(rightView, allViews);
+        string cacheKey = $"{slot}:{leftView.StableKey}|{rightView.StableKey}";
+        if (_mergedRingCache.TryGetValue(cacheKey, out var cached) &&
+            ReferenceEquals(cached.Left, leftView) && ReferenceEquals(cached.Right, rightView) &&
+            cached.LeftTitle == leftTitle && cached.RightTitle == rightTitle)
+            return cached.Merged;
+        string leftColor = leftView.Root.Color ?? "#BEDDC9";
+        string rightColor = rightView.Root.Color ?? "#B7C8FF";
+        string tooltip = $"{leftTitle} {QuotaTooltipValue(leftView.Root.Text)} · {rightTitle} {QuotaTooltipValue(rightView.Root.Text)}";
+        var spec = new DualRingSpec(
+            leftView.PluginId, leftTitle, leftView.Root.Value ?? 0, CompactDualRingText(leftView.Root.Text), leftColor, leftView.Root.TrackColor,
+            rightView.PluginId, rightTitle, rightView.Root.Value ?? 0, CompactDualRingText(rightView.Root.Text), rightColor, rightView.Root.TrackColor,
+            tooltip);
+        var updatedAt = leftView.UpdatedAt >= rightView.UpdatedAt ? leftView.UpdatedAt : rightView.UpdatedAt;
+        var merged = new PluginView(
+            leftView.PluginId, $"merged:{leftView.StableKey}|{rightView.StableKey}", slot,
+            new PluginNode { Type = "ring", Width = 30, Height = 30, Thickness = 2.6, DualRing = spec },
+            updatedAt, $"{leftTitle} + {rightTitle}",
+            AllowStandalone: leftView.AllowStandalone && rightView.AllowStandalone);
+        if (_mergedRingCache.Count >= 16) _mergedRingCache.Clear();
+        _mergedRingCache[cacheKey] = (leftView, rightView, leftTitle, rightTitle, merged);
+        return merged;
     }
 
     private PluginView? PagePluginView()
@@ -137,8 +248,25 @@ public partial class MainWindow
         presenter.Tag = view?.StableKey;
     }
 
+    private bool TryOpenDualRingHalf(DualRingSpec dual, double localX, double width)
+    {
+        bool rightHalf = width > 0 && localX >= width / 2.0;
+        string primary = rightHalf ? dual.RightPluginId : dual.LeftPluginId;
+        string fallback = rightHalf ? dual.LeftPluginId : dual.RightPluginId;
+        return TryOpenPluginActivity(primary) || TryOpenPluginActivity(fallback);
+    }
+
+    private bool TryOpenDualRingHalf(DualRingSpec dual, FrameworkElement element, System.Windows.Input.MouseEventArgs e) =>
+        TryOpenDualRingHalf(dual, e.GetPosition(element).X, element.ActualWidth);
+
     private void PluginIdle_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
+        if (sender is PluginViewPresenter { View.Root.DualRing: { } dual } presenter)
+        {
+            if (!TryOpenDualRingHalf(dual, presenter, e)) OpenActivity();
+            e.Handled = true;
+            return;
+        }
         if ((sender as FrameworkElement)?.Tag is not string key) return;
         var widget = CurrentPluginViews.FirstOrDefault(view => view.StableKey == key);
         if (!TryOpenPluginActivity(widget?.PluginId)) OpenActivity();
@@ -178,25 +306,28 @@ public partial class MainWindow
         var views = _plugins?.Views ?? Array.Empty<PluginView>();
         SetVisible(PluginViewsSection, views.Count > 0);
         PluginViewsToggle.Content = _settings.EnablePluginViews ? "停用插件界面" : "启用插件界面";
-        string key = _settings.EnablePluginViews + ":" + string.Join("|", views.Select(view => view.StableKey + ":" + view.Slot + ":" + view.Title +
+        string key = _settings.EnablePluginViews + ":" + string.Join("|", views.Select(view => view.StableKey + ":" + view.Slot + ":" + view.Root.Type + ":" + view.Title +
             ":" + view.Placement?.DefaultSide + ":" + string.Join(",", view.Placement?.AllowedSides ?? []))) +
             ":" + string.Join("|", (_settings.PluginViewBindings ?? []).OrderBy(pair => pair.Key).Select(pair => pair.Key + pair.Value));
         if (key == _pluginChoicesKey) return;
         _pluginChoicesKey = key;
+        var leftBound = BoundPluginViews("idle.left", views);
+        var rightBound = BoundPluginViews("idle.right", views);
         PluginViewChoices.ItemsSource = views.Where(view => view.Slot != "activity.tab").Select(view =>
         {
             bool widget = PluginViewPlacement.IsSideWidget(view);
-            bool left = BoundPluginView("idle.left", views)?.StableKey == view.StableKey;
-            bool right = BoundPluginView("idle.right", views)?.StableKey == view.StableKey;
+            bool left = leftBound.Any(item => item.StableKey == view.StableKey);
+            bool right = rightBound.Any(item => item.StableKey == view.StableKey);
+            bool merged = (left && leftBound.Count > 1) || (right && rightBound.Count > 1);
             string name = _plugins?.Plugins.FirstOrDefault(plugin => plugin.Id == view.PluginId)?.Name ?? view.PluginId;
             string hint = view.Placement?.AllowedSides.Count == 1
                 ? "固定" + (view.Placement.DefaultSide == "left" ? "左侧" : "右侧") : "左右可选";
+            string source = widget ? (view.Title is null ? "收起态组件" : name) + " · " + hint : name;
+            if (widget && merged && _settings.EnablePluginViews) source += " · 已合并同侧圆环";
             return new
             {
-                Key = view.StableKey, Title = widget ? view.Title ??
-                    (views.Count(other => other.PluginId == view.PluginId && PluginViewPlacement.IsSideWidget(other)) > 1
-                        ? name + " · " + view.Id : name) : view.Title ?? SlotTitle(view.Slot),
-                Source = widget ? (view.Title is null ? "收起态组件" : name) + " · " + hint : name,
+                Key = view.StableKey, Title = widget ? WidgetDisplayTitle(view, views) : view.Title ?? SlotTitle(view.Slot),
+                Source = source,
                 PositionHint = widget ? hint : "",
                 LeftVisibility = PluginViewPlacement.SupportsSide(view, "left") ? Visibility.Visible : Visibility.Collapsed,
                 RightVisibility = PluginViewPlacement.SupportsSide(view, "right") ? Visibility.Visible : Visibility.Collapsed,
@@ -211,7 +342,7 @@ public partial class MainWindow
         }).ToArray();
     }
 
-    /// <summary>Moves one widget atomically and preserves the displaced widget when it can swap sides.</summary>
+    /// <summary>Moves one widget atomically, merging two distinct plugins' rings on the same side or swapping compatible occupants.</summary>
     private bool TryAssignPluginSide(string key, string side)
     {
         var views = _plugins?.Views ?? Array.Empty<PluginView>();
@@ -219,14 +350,40 @@ public partial class MainWindow
         if (view is null || !PluginViewPlacement.SupportsSide(view, side)) return false;
         string target = "idle." + side, other = side == "left" ? "idle.right" : "idle.left";
         string otherSide = side == "left" ? "right" : "left";
-        var moving = BoundPluginView(other, views)?.StableKey == key;
-        var displaced = BoundPluginView(target, views);
-        _settings.PluginViewBindings ??= new(StringComparer.Ordinal);
-        if (_settings.PluginViewBindings.GetValueOrDefault(other) == key) _settings.PluginViewBindings.Remove(other);
-        if (moving && displaced is not null && displaced.StableKey != key && PluginViewPlacement.SupportsSide(displaced, otherSide))
-            _settings.PluginViewBindings[other] = displaced.StableKey;
-        _settings.PluginViewBindings[target] = key;
+        bool moving = BoundPluginViews(other, views).Any(item => item.StableKey == key);
+        var targetOccupants = BoundPluginViews(target, views).Where(item => item.StableKey != key).ToList();
+        var remainingOther = PersistedSlotKeys(other).Where(item => item != key).ToList();
+        SetPersistedSlotKeys(other, remainingOther);
+        if (targetOccupants.Count >= 1 && IsMergeableRingWidget(view) &&
+            targetOccupants.All(occupant => CanMergeSideRings(occupant, view, side)))
+        {
+            var ordered = OrderMergedRings(targetOccupants[^1], view);
+            SetPersistedSlotKeys(target, new[] { ordered.Left.StableKey, ordered.Right.StableKey });
+        }
+        else
+        {
+            if (moving && targetOccupants.Count > 0 && remainingOther.Count == 0)
+            {
+                var movable = targetOccupants.Where(occupant => PluginViewPlacement.SupportsSide(occupant, otherSide))
+                    .Select(occupant => occupant.StableKey).ToList();
+                if (movable.Count > 0) SetPersistedSlotKeys(other, movable);
+            }
+            SetPersistedSlotKeys(target, new[] { key });
+        }
         return true;
+    }
+
+    private bool TogglePluginSide(string key, string side)
+    {
+        string slot = "idle." + side;
+        if (_settings.EnablePluginViews && BoundPluginViews(slot, _plugins?.Views ?? Array.Empty<PluginView>()).Any(item => item.StableKey == key))
+        {
+            // Clicking the highlighted side withdraws only this widget, preserving a co-bound companion ring.
+            foreach (string entry in new[] { "idle.left", "idle.right" })
+                SetPersistedSlotKeys(entry, PersistedSlotKeys(entry).Where(item => item != key).ToList());
+            return true;
+        }
+        return TryAssignPluginSide(key, side);
     }
 
     private void SelectPluginSide_Click(object sender, RoutedEventArgs e)
@@ -235,14 +392,8 @@ public partial class MainWindow
         if (_demo || (sender as FrameworkElement)?.Tag is not string tag) return;
         int separator = tag.LastIndexOf('|');
         if (separator < 0) return;
-        string key = tag[..separator], side = tag[(separator + 1)..], slot = "idle." + side;
-        if (_settings.EnablePluginViews && BoundPluginView(slot, _plugins?.Views ?? Array.Empty<PluginView>())?.StableKey == key)
-        {
-            // Clicking the highlighted side withdraws this widget from both persisted side entries.
-            foreach (string entry in new[] { "idle.left", "idle.right" })
-                if (_settings.PluginViewBindings.GetValueOrDefault(entry) == key) _settings.PluginViewBindings.Remove(entry);
-        }
-        else if (!TryAssignPluginSide(key, side)) return;
+        string key = tag[..separator], side = tag[(separator + 1)..];
+        if (!TogglePluginSide(key, side)) return;
         _settings.EnablePluginViews = true;
         _settings.Save(); RecordInteraction(); Render();
     }
@@ -302,6 +453,7 @@ public partial class MainWindow
     {
         ActivityTabs.LayoutUpdated -= ActivityTabs_LayoutUpdated;
         _activityTabsNeedCenter = false;
+        _mergedRingCache.Clear();
         foreach (var presenter in new[] { PluginIdleLeft, PluginIdleRight, PluginIdleContent, PluginStandalone, ActivityOverrideContent, PageOverrideContent }) presenter.Dispose();
         _measureLeft.Dispose(); _measureRight.Dispose(); _measureCenter.Dispose(); _measureStandalone.Dispose();
     }

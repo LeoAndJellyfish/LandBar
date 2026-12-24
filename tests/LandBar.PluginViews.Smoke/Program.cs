@@ -26,6 +26,8 @@ internal static class Program
         if (args.Contains("--tabs-fixture")) return ActivityTabsProbe.RunFixture().GetAwaiter().GetResult();
         if (args.Contains("--shrink-fixture")) return ShrinkModeProbe.RunFixture().GetAwaiter().GetResult();
         if (args.Contains("--view-fixture")) return Fixture().GetAwaiter().GetResult();
+        int dualIndex = Array.IndexOf(args, "--dual-ring-fixture");
+        if (dualIndex >= 0 && dualIndex + 1 < args.Length) return DualRingFixture(args[dualIndex + 1]).GetAwaiter().GetResult();
         string output = Path.GetFullPath(args.FirstOrDefault(argument => !argument.StartsWith("--", StringComparison.Ordinal)) ?? "artifacts/plugin-views-smoke");
         Directory.CreateDirectory(output);
         string settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LandBar", "settings.json");
@@ -63,6 +65,49 @@ internal static class Program
                 Shutdown(1);
             }
         }
+    }
+
+    private static async Task<int> DualRingFixture(string kind)
+    {
+        Console.InputEncoding = new UTF8Encoding(false); Console.OutputEncoding = new UTF8Encoding(false);
+        string? line = await Console.In.ReadLineAsync();
+        if (line is null) return 1;
+        using (var hello = JsonDocument.Parse(line))
+            if (hello.RootElement.GetProperty("type").GetString() != "hello") return 1;
+        void Send(object message) { Console.WriteLine(JsonSerializer.Serialize(message)); Console.Out.Flush(); }
+        bool isCodex = kind == "codex";
+        string title = isCodex ? "Codex 额度" : "Gemini 额度";
+        string tabTitle = isCodex ? "Codex" : "Gemini";
+        double value = isCodex ? 0.85 : 0.64;
+        string text = isCodex ? "85" : "64";
+        string color = isCodex ? "#BEDDC9" : "#B7C8FF";
+        string track = isCodex ? "#292D30" : "#292D38";
+        Send(new { type = "hello", protocolVersion = 1 });
+        Send(new
+        {
+            type = "view", id = "quota-ring", slot = "idle.widget", title, allowStandalone = true,
+            placement = new { defaultSide = "right", allowedSides = new[] { "left", "right" } },
+            root = new { type = "ring", width = 28, height = 28, value, text, fontSize = 12, color, trackColor = track, thickness = 3 }
+        });
+        Send(new
+        {
+            type = "view", id = "quota-page", slot = "activity.tab", title = tabTitle,
+            root = new
+            {
+                type = "column", width = 320, height = 120, padding = 12, spacing = 8,
+                children = new object[]
+                {
+                    new { type = "text", text = title, fontSize = 18, weight = "semibold", color = "#F2F2F4" },
+                    new { type = "text", text = $"合成剩余 {text}%", fontSize = 14, color }
+                }
+            }
+        });
+        while (await Console.In.ReadLineAsync() is { } incoming)
+        {
+            using var document = JsonDocument.Parse(incoming);
+            if (document.RootElement.GetProperty("type").GetString() == "shutdown") return 0;
+        }
+        return 0;
     }
 
     // A synthetic provider runs in a real, isolated child process and never reads account data.
@@ -377,6 +422,155 @@ internal static class Program
             Check(_manager.Views.Count == 0 && Element<ItemsControl>("PluginTabItems").Items.Count == 0 &&
                 Presenter("PluginIdleLeft").View is null && Presenter("PluginIdleRight").View is null,
                 "Stopping the public sample removes its widget and independent tab");
+            await DualRingMergeScenarios(root);
+        }
+
+        private async Task DualRingMergeScenarios(string root)
+        {
+            foreach (var (id, name, kind) in new[]
+            {
+                ("codex-balance", "Codex 额度", "codex"),
+                ("gemini-balance", "Gemini 额度", "gemini")
+            })
+            {
+                string folder = Path.Combine(root, id);
+                Directory.CreateDirectory(folder);
+                File.WriteAllText(Path.Combine(folder, "plugin.json"), JsonSerializer.Serialize(new
+                {
+                    id, name, version = "1.0.0", description = "合成额度双环合并测试",
+                    command = Environment.ProcessPath!, arguments = new[] { "--dual-ring-fixture", kind }, protocolVersion = 1
+                }));
+            }
+            _settings.PluginViewBindings.Clear();
+            _settings.EnablePluginViews = true;
+            _settings.ShrinkMode = false;
+            _settings.ShrinkComponent = "builtin:clock";
+            _manager!.Discover();
+            Check(await _manager.StartAsync("codex-balance") && await _manager.StartAsync("gemini-balance") && await _manager.StartAsync("pixel-pet"),
+                "Dual-ring synthetic providers and pixel-pet start cleanly");
+            await Until(() => _manager.Views.Count == 6);
+
+            const string codexKey = "view:codex-balance:quota-ring";
+            const string geminiKey = "view:gemini-balance:quota-ring";
+            const string petKey = "view:pixel-pet:avatar";
+            // Assign Gemini first, then Codex, to verify canonical Codex-left/top + Gemini-right/bottom ordering.
+            Check(Assign(geminiKey, "right") && Assign(codexKey, "right") && Assign(petKey, "left"),
+                "Gemini and Codex co-bind on the right while pixel-pet uses the freed left side");
+            Set("_sessions", Array.Empty<MediaSessionSnapshot>());
+            Invoke("Collapse"); Render(); await Settle();
+
+            var mergedRight = Presenter("PluginIdleRight").View;
+            var dualSpec = mergedRight?.Root.DualRing;
+            Check(dualSpec is not null &&
+                dualSpec.LeftPluginId == "codex-balance" && dualSpec.LeftText == "85" &&
+                dualSpec.RightPluginId == "gemini-balance" && dualSpec.RightText == "64" &&
+                Descendants<PluginDualRing>(Presenter("PluginIdleRight")).Count() == 1 &&
+                Presenter("PluginIdleLeft").View?.StableKey == petKey,
+                "Co-bound quota rings merge canonically on the right while pixel-pet stays on the left");
+            CheckCenteredCompact("Merged dual ring on right and sprite on left keep the idle clock centered");
+            Set("_sessions", new[] { new MediaSessionSnapshot("dual.media", "dual.app", "合成播放器", "合成曲目", "合成来源", null, true, true, true, true, true) });
+            Render(); await Settle();
+            CheckCompactBounds("Merged dual ring, left sprite, and media fit inside the compact shell");
+            Capture("synthetic-merged-dual-ring.png");
+
+            // Check management UI highlights both right buttons and shows merge hint.
+            ChangeView("PluginSettings"); await Settle();
+            var choices = Element<ItemsControl>("PluginViewChoices");
+            var rightButtons = Descendants<Button>(choices).Where(b => b.Tag is string tag &&
+                (tag == codexKey + "|right" || tag == geminiKey + "|right")).ToArray();
+            var highlight = (Color)ColorConverter.ConvertFromString("#31463B");
+            Check(rightButtons.Length == 2 && rightButtons.All(b => b.Background is SolidColorBrush { Color: var c } && c == highlight) &&
+                Descendants<TextBlock>(choices).Count(t => t.Text.Contains("已合并同侧圆环")) == 2,
+                "Management highlights both merged quota rings on the right with merge status text");
+
+            bool OpenHalf(DualRingSpec spec, double localX, double width) =>
+                (bool)typeof(LandBar.MainWindow).GetMethod("TryOpenDualRingHalf",
+                    BindingFlags.Instance | BindingFlags.NonPublic, null,
+                    new[] { typeof(DualRingSpec), typeof(double), typeof(double) }, null)!
+                    .Invoke(_window, new object[] { spec, localX, width })!;
+
+            // Left/right half clicks open Codex / Gemini tabs respectively (without moving the user pointer).
+            Invoke("Collapse"); Render(); await Settle();
+            Check(OpenHalf(dualSpec!, 5.0, 30.0) &&
+                (string?)Get("_activePluginTabKey") == "view:codex-balance:quota-page",
+                "Clicking the left half of the merged dual ring opens the Codex tab");
+            Invoke("Collapse"); Render(); await Settle();
+            Check(OpenHalf(dualSpec!, 25.0, 30.0) &&
+                (string?)Get("_activePluginTabKey") == "view:gemini-balance:quota-page",
+                "Clicking the right half of the merged dual ring opens the Gemini tab");
+
+            // Stopping one provider degrades cleanly to a single ring; restarting automatically re-merges.
+            Invoke("Collapse"); await _manager.StopAsync("gemini-balance");
+            await Until(() => !_manager.Views.Any(v => v.PluginId == "gemini-balance"));
+            Render(); await Settle();
+            Check(Descendants<PluginDualRing>(Presenter("PluginIdleRight")).Count() == 0 &&
+                Descendants<PluginRing>(Presenter("PluginIdleRight")).Count() == 1 &&
+                Presenter("PluginIdleRight").View?.PluginId == "codex-balance",
+                "Stopping Gemini degrades the merged slot to the surviving Codex single ring");
+            Check(await _manager.StartAsync("gemini-balance"), "Restarting Gemini succeeds");
+            await Until(() => _manager.Views.Count == 6);
+            Render(); await Settle();
+            Check(Descendants<PluginDualRing>(Presenter("PluginIdleRight")).Count() == 1,
+                "Restarting Gemini automatically restores the merged dual ring");
+
+            // Toggling the highlighted right side on Codex unbinds only Codex, keeping Gemini bound (demo mode skips disk Save).
+            Check((bool)InvokeResult("TogglePluginSide", codexKey, "right")!, "TogglePluginSide unbinds Codex");
+            Render();
+            await Settle();
+            Check(_settings.PluginViewBindings.GetValueOrDefault("idle.right") == geminiKey &&
+                Presenter("PluginIdleRight").View?.PluginId == "gemini-balance" &&
+                Descendants<PluginRing>(Presenter("PluginIdleRight")).Count() == 1,
+                "Unbinding Codex leaves Gemini intact on the right side");
+
+            // Shrink Mode offers and renders the standalone merged dual ring with half-click routing.
+            _settings.ShrinkMode = true;
+            string mergedKey = $"merged:{codexKey}|{geminiKey}";
+            ChangeView("Settings"); await Settle();
+            var shrinkButtons = Descendants<Button>(Element<ItemsControl>("ShrinkComponentOptions")).ToArray();
+            var mergedChoice = shrinkButtons.SingleOrDefault(b => b.Tag as string == mergedKey);
+            Check(mergedChoice is not null && Descendants<TextBlock>(mergedChoice).Any(t => t.Text.Contains("Codex 额度 + Gemini 额度")),
+                "Shrink mode lists the merged Codex + Gemini dual ring option");
+            mergedChoice!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Settle();
+            Invoke("Collapse"); Render(); await Settle();
+            var standalone = Presenter("PluginStandalone");
+            var standaloneDual = standalone.View?.Root.DualRing;
+            Check(standalone.IsVisible && standaloneDual is not null &&
+                Descendants<PluginDualRing>(standalone).Count() == 1 &&
+                Element<FrameworkElement>("ContentLayout").Opacity > 0.95 &&
+                Math.Abs(Element<FrameworkElement>("Island").ActualWidth - 46) < 1.5 &&
+                Math.Abs(Element<FrameworkElement>("Island").ActualHeight - 44) < 1.5,
+                "Shrink mode renders the merged dual ring visibly in a compact capsule without clipping");
+            Capture("synthetic-shrink-merged-dual-ring.png");
+            {
+                var shrinkPng = new BitmapImage();
+                shrinkPng.BeginInit();
+                shrinkPng.CacheOption = BitmapCacheOption.OnLoad;
+                shrinkPng.UriSource = new Uri(Path.Combine(output, "synthetic-shrink-merged-dual-ring.png"));
+                shrinkPng.EndInit();
+                int stride = shrinkPng.PixelWidth * 4;
+                var px = new byte[stride * shrinkPng.PixelHeight];
+                shrinkPng.CopyPixels(px, stride, 0);
+                int bright = 0;
+                for (int i = 0; i < px.Length; i += 4)
+                    if (Math.Max(px[i], Math.Max(px[i + 1], px[i + 2])) > 60) bright++;
+                Check(bright > 40, $"Standalone merged dual ring pixels are visibly painted ({bright} bright pixels)");
+            }
+            Check(OpenHalf(standaloneDual!, 5.0, 30.0) &&
+                (string?)Get("_activePluginTabKey") == "view:codex-balance:quota-page",
+                "Standalone merged dual ring left half opens the Codex tab");
+            Invoke("Collapse"); Render(); await Settle();
+            Check(OpenHalf(standaloneDual!, 25.0, 30.0) &&
+                (string?)Get("_activePluginTabKey") == "view:gemini-balance:quota-page",
+                "Standalone merged dual ring right half opens the Gemini tab");
+
+            await _manager.StopAsync("codex-balance");
+            await _manager.StopAsync("gemini-balance");
+            await _manager.StopAsync("pixel-pet");
+            _settings.ShrinkMode = false;
+            _settings.ShrinkComponent = "builtin:clock";
+            _settings.PluginViewBindings.Clear();
+            Set("_sessions", Array.Empty<MediaSessionSnapshot>());
         }
 
         private async Task PlacementScenarios()

@@ -54,13 +54,79 @@ internal static class RingAlignmentChecks
             measurements.Add(new { size, label, scale, actualTextDpi, passed, errorX, errorY, ink.Left, ink.Top, ink.Right, ink.Bottom });
             if (label == "100") Save(textBitmap, Path.Combine(output, "ink-" + suffix + ".png"));
         }
+        var dualMeasurements = new List<object>();
+        foreach (var (leftLabel, rightLabel, leftVal, rightVal) in new[]
+        {
+            ("85", "64", 0.85, 0.64),
+            ("100", "100", 1.0, 1.0),
+            ("0", "9", 0.0, 0.09),
+            ("<1", "—", 0.005, 0.0)
+        })
+        foreach (double scale in new[] { 1d, 1.25, 1.5, 2 })
+        {
+            const double size = 30d;
+            using var presenter = new PluginViewPresenter();
+            TextElement.SetFontFamily(presenter, font);
+            TextOptions.SetTextFormattingMode(presenter, TextFormattingMode.Ideal);
+            TextOptions.SetTextRenderingMode(presenter, TextRenderingMode.Grayscale);
+            TextOptions.SetTextHintingMode(presenter, TextHintingMode.Animated);
+            var spec = new DualRingSpec(
+                "codex-balance", "Codex 额度", leftVal, leftLabel, "#BEDDC9", "#292D30",
+                "gemini-balance", "Gemini 额度", rightVal, rightLabel, "#B7C8FF", "#292D38",
+                $"Codex 额度 {leftLabel} · Gemini 额度 {rightLabel}");
+            presenter.Present(new PluginView("codex-balance", "merged:test", "idle.right", new PluginNode
+            {
+                Type = "ring", Width = size, Height = size, Thickness = 2.6, DualRing = spec
+            }, DateTimeOffset.UnixEpoch), size, size);
+            VisualTreeHelper.SetRootDpi(presenter, new DpiScale(scale, scale));
+            presenter.Measure(new Size(size, size));
+            presenter.Arrange(new Rect(0, 0, size, size));
+            presenter.UpdateLayout();
+            var ring = Descendants<PluginDualRing>(presenter).Single();
+            var labelElement = Descendants<PluginDualRingLabel>(presenter).Single();
+            double actualTextDpi = VisualTreeHelper.GetDpi(labelElement).PixelsPerDip;
+            var fullBitmap = Render(presenter, size, scale);
+            ring.Visibility = Visibility.Hidden;
+            presenter.UpdateLayout();
+            var labelBitmap = Render(presenter, size, scale);
+            ring.Visibility = Visibility.Visible;
+            labelElement.Visibility = Visibility.Hidden;
+            presenter.UpdateLayout();
+            var ringBitmap = Render(presenter, size, scale);
+            labelElement.Visibility = Visibility.Visible;
+            var ink = InkBounds(labelBitmap);
+            int overlap = CountOverlapPixels(ringBitmap, labelBitmap);
+            double errorX = Math.Abs((ink.Left + ink.Right + 1) / 2d - size * scale / 2);
+            double errorY = Math.Abs((ink.Top + ink.Bottom + 1) / 2d - size * scale / 2);
+            bool passed = !ink.IsEmpty && errorX <= .85 && errorY <= .85 && overlap == 0 && Math.Abs(actualTextDpi - scale) < .0001;
+            count++;
+            if (!passed) failures++;
+            Console.WriteLine($"{(passed ? "PASS" : "FAIL")} dual 30 DIP {leftLabel}/{rightLabel} at {scale * 100:0}%: dx={errorX:0.###}px dy={errorY:0.###}px overlap={overlap}");
+            dualMeasurements.Add(new { size, leftLabel, rightLabel, scale, actualTextDpi, passed, errorX, errorY, overlap, ink.Left, ink.Top, ink.Right, ink.Bottom });
+            if ((leftLabel == "85" && rightLabel == "64" && (scale == 1d || scale == 2d)) ||
+                (leftLabel == "100" && rightLabel == "100" && scale == 2d))
+                Save(fullBitmap, Path.Combine(output, $"dual-ring-{leftLabel}-{rightLabel}-{scale * 100:0}.png"));
+        }
         File.WriteAllText(Path.Combine(output, "ring-alignment.json"), JsonSerializer.Serialize(new
         {
             passed = failures == 0, count, failures, privateAccountData = false,
-            startsSystemSources = false, movesUserPointer = false, measurements
+            startsSystemSources = false, movesUserPointer = false, measurements, dualMeasurements
         }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"{count - failures}/{count} ring pixel alignment checks passed");
         return failures == 0 ? 0 : 1;
+    }
+
+    private static int CountOverlapPixels(BitmapSource first, BitmapSource second)
+    {
+        int width = first.PixelWidth, height = first.PixelHeight, stride = width * 4;
+        var a = new byte[stride * height];
+        var b = new byte[stride * height];
+        first.CopyPixels(a, stride, 0);
+        second.CopyPixels(b, stride, 0);
+        int overlap = 0;
+        for (int i = 3; i < a.Length; i += 4)
+            if (a[i] >= 32 && b[i] >= 32) overlap++;
+        return overlap;
     }
 
     private static RenderTargetBitmap Render(FrameworkElement presenter, double size, double scale)

@@ -51,6 +51,12 @@ public static class PluginViewPlacement
 public sealed record PluginSprite(
     int PixelWidth, int PixelHeight, IReadOnlyList<string> Palette, IReadOnlyList<string> Frames, double Fps);
 
+/// <summary>Host-synthesized split-arc ring combining two distinct plugins' side ring widgets.</summary>
+public sealed record DualRingSpec(
+    string LeftPluginId, string LeftTitle, double LeftValue, string LeftText, string? LeftColor, string? LeftTrackColor,
+    string RightPluginId, string RightTitle, double RightValue, string RightText, string? RightColor, string? RightTrackColor,
+    string Tooltip);
+
 public sealed record PluginNode
 {
     public required string Type { get; init; }
@@ -72,6 +78,7 @@ public sealed record PluginNode
     public string? ActionId { get; init; }
     public IReadOnlyList<PluginNode> Children { get; init; } = Array.Empty<PluginNode>();
     public PluginSprite? Sprite { get; init; }
+    public DualRingSpec? DualRing { get; init; }
 }
 
 public static class PluginSlots

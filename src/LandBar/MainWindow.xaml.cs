@@ -501,8 +501,13 @@ public partial class MainWindow : Window
     private void OpenActivity()
     {
         // The entire single-component capsule shares the selected plugin's navigation target.
-        if (_view == IslandView.Automatic && _scheduler.TotalCount == 0 &&
-            _standaloneComponent?.View is { } widget && TryOpenPluginActivity(widget.PluginId)) return;
+        if (_view == IslandView.Automatic && _scheduler.TotalCount == 0 && _standaloneComponent?.View is { } widget)
+        {
+            if (widget.Root.DualRing is { } dual
+                ? (TryOpenPluginActivity(dual.LeftPluginId) || TryOpenPluginActivity(dual.RightPluginId))
+                : TryOpenPluginActivity(widget.PluginId))
+                return;
+        }
         bool openingPlugin = _view == IslandView.Automatic && _scheduler.VisibleItems.FirstOrDefault()?.Kind == IslandEventKind.Plugin;
         bool openingNotification = _view == IslandView.Automatic && _scheduler.VisibleItems.FirstOrDefault()?.Kind == IslandEventKind.Notification;
         if (openingPlugin)
@@ -549,7 +554,18 @@ public partial class MainWindow : Window
         if (_view == IslandView.Automatic && _scheduler.TotalCount == 0) _inactivity.Stop();
         else if (_inactivity.IsExpired(_clock.Elapsed)) Collapse();
     }
-    private void ToggleActivity_Click(object sender, MouseButtonEventArgs e) { OpenActivity(); e.Handled = true; }
+    private void ToggleActivity_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (_view == IslandView.Automatic && _scheduler.TotalCount == 0 &&
+            _standaloneComponent?.View?.Root.DualRing is { } dual && sender is FrameworkElement surface &&
+            TryOpenDualRingHalf(dual, surface, e))
+        {
+            e.Handled = true;
+            return;
+        }
+        OpenActivity();
+        e.Handled = true;
+    }
     private void ActivitySurface_Click(object sender, MouseButtonEventArgs e) { if (_view == IslandView.Automatic) OpenActivity(); }
     private void OpenActivity_Click(object sender, RoutedEventArgs e) { OpenActivity(); e.Handled = true; }
     private void ControlCenter_Click(object sender, RoutedEventArgs e) { ChangeView(IslandView.ControlCenter); e.Handled = true; }
