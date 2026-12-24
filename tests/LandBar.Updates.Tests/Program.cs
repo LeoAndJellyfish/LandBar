@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LandBar.Plugins;
 using LandBar.Services;
 
@@ -91,7 +92,7 @@ async Task ReleaseChecks()
         "Cancellation");
 }
 
-string BuildPack(string upgrade = "screen-layout", string release = "1.1.0", string? replace = null,
+string BuildPack(string upgrade = "screen-layout", string release = "1.2.0", string? replace = null,
     string? rename = null, byte[]? other = null)
 {
     using (var file = File.Create(archive))
@@ -102,7 +103,10 @@ string BuildPack(string upgrade = "screen-layout", string release = "1.1.0", str
             string relative = Path.GetRelativePath(samples, path).Replace('\\', '/');
             byte[] bytes = File.ReadAllBytes(path);
             if (relative == upgrade + "/plugin.json")
-                bytes = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(bytes).Replace("1.0.0", release));
+                bytes = Encoding.UTF8.GetBytes(Regex.Replace(
+                    Encoding.UTF8.GetString(bytes),
+                    "\"version\"\\s*:\\s*\"[^\"]+\"",
+                    "\"version\": \"" + release + "\""));
             if (relative == replace && other is not null) bytes = other;
             var entry = zip.CreateEntry(relative == replace && rename is not null ? rename : source + relative);
             using var output = entry.Open();
@@ -189,17 +193,17 @@ async Task InstallChecks(PluginResources bundled)
         Check(!await manager.ViewActionAsync(id, "layout", "undo"), "Undo unavailable before arranging");
     }
     await newer.UpgradeAsync(manager, id);
-    Check(manager.Plugins.Single(p => p.Id == id).Version == "1.1.0" && bundled.FindUpgrades(manager).Count == 0 &&
+    Check(manager.Plugins.Single(p => p.Id == id).Version == "1.2.0" && bundled.FindUpgrades(manager).Count == 0 &&
         Directory.EnumerateDirectories(Path.Combine(temp, "PluginBackups")).Count() == 2,
         "Installed version refreshed, backup retained and downgrade avoided");
     if (OperatingSystem.IsWindows())
     {
         await WaitTab();
-        var broken = ReadPack(BuildPack(release: "1.2.0", replace: "screen-layout/plugin.ps1",
+        var broken = ReadPack(BuildPack(release: "1.3.0", replace: "screen-layout/plugin.ps1",
             other: Encoding.UTF8.GetBytes("\uFEFFexit 1")));
         await Reject<InvalidOperationException>(() => broken.UpgradeAsync(manager, id), "Failed plugin start");
         await WaitTab();
-        Check(manager.Plugins.Single(p => p.Id == id) is { Version: "1.1.0", State: PluginState.Running },
+        Check(manager.Plugins.Single(p => p.Id == id) is { Version: "1.2.0", State: PluginState.Running },
             "Rollback restores previous files and running state");
         await manager.StopAsync(id);
     }
