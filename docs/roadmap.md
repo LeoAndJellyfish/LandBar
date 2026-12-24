@@ -15,7 +15,7 @@ flowchart TD
     P1B["阶段 1B [已完成]：窗口画像、切换追踪、收纳还原与 30 秒习惯记忆 — Windows.cs (80.0 KB) 与 Test-Windows.ps1"]:::done
     P2["阶段 2 [已完成]：面板交互与协议集成 — plugin.ps1、plugin.json (v1.1.0)、README.md 与更新测试"]:::done
     G1{"验收点 G1 [已完成]：PowerShell 5.1 单测 + 桌面烟测 + Verify-Release 打包校验全绿"}:::done
-    P3["阶段 3 [下一步]：待用户授权后提交、推送并发布 plugins-v0.9.1 资源包及本机热更新验收"]:::active
+    P3["阶段 3 [已完成]：发布 plugins-v0.9.1 资源包并完成本机 LandBar v0.9.0 无重装热更新验收"]:::done
 
     P0 --> G0
     G0 -->|"确认通过"| P1_0
@@ -43,9 +43,11 @@ flowchart TD
   - `screen-layout v1.1.0` 保持 5 文件热更新结构（`Layout.cs` `63,506` 字节、`Windows.cs` `80,022` 字节、`plugin.ps1` `5,956` 字节、`plugin.json` `394` 字节、`README.md` `2,249` 字节），全部 `.ps1` 文件已校验 UTF-8 BOM（`EF BB BF`）。
   - 几何引擎单测 `Test-Layout.ps1` 通过（热态平均 **`0.04 ms`**，远低于 `15 ms` 上限）；窗口夹具测试 `Test-Windows.ps1` 修复一处异步移动竞态后连续 2 次通过。
   - 完整回归 `./scripts/Test.ps1 -IncludeDesktop` 全绿：`LandBar.Core.Tests` 29/29、`LandBar.Plugins.Tests` 47/47、`LandBar.Updates.Tests`（含 `1.1.0 → 1.2.0` 升级与 `1.3.0` 损坏回滚及 4 成员兼容桩）通过、`LandBar.Plugins.Smoke` 通过（视觉复核 `artifacts/tests/LandBar.Plugins.Smoke/screen-layout.png` 无截断/无滚动条）、`LandBar.Interaction.Smoke` 31/31、`LandBar.AutoCollapse.Smoke` 36/36、`LandBar.Transition.Smoke` 1001/1001、`LandBar.Fonts.Smoke` 10/10、活动标签 75/75。
-  - 候选独立插件包 `./scripts/Package.ps1 -PluginsOnly -Version v0.9.1 -OutputDirectory artifacts/plugins-v0.9.1` 已通过 `Verify-Release.py --tag plugins-v0.9.1` 校验：`LandBar-plugins-v0.9.1.zip`（`60,222` 字节，`sha256:75763d69cd404c65930219dd11e33bab1e6ae729e46f20fe27db73d17848f755`）。
-- **当前工作**：`验收点 G1 [已完成]` —— 全部本地实现、测试、视觉复核与候选插件包校验均已完成；**未提交 Git、未推送、未发布 Release，也未改动本机已安装的 LandBar**。
-- **下一步**：`阶段 3 [下一步]` —— 等待用户确认后提交改动、打标 `plugins-v0.9.1` 并发布独立插件资源包 Release（`--latest=false`），随后在本机 `LandBar v0.9.0` 验证无重装热更新。
+  - 候选与正式独立插件包 `LandBar-plugins-v0.9.1.zip`（规范化 `.ps1` CRLF 后重建于 `releases/plugins/`）：`60,241` 字节，`sha256:16c7f6216a872e1dc1a21412fb979321d22fec513e60c03fb93127845003192e`（`SHA256SUMS.txt` `93` 字节）。
+  - 正式提交与发布：提交 `d324e46ec7d3c64747b52c0edb83f5dd87afd1ee` 通过 [Windows CI #51500801532](https://github.com/LeoAndJellyfish/LandBar/actions/runs/51500801532)（2m52s）；带注释标签 `plugins-v0.9.1` 已发布为非 Latest 正式版 [Release plugins-v0.9.1](https://github.com/LeoAndJellyfish/LandBar/releases/tag/plugins-v0.9.1)（`v0.9.0` 仍保持 `Latest`）；远程 [Verify Release #51501378672](https://github.com/LeoAndJellyfish/LandBar/actions/runs/51501378672)（7s）与本地 `Verify-Release.py`（API 元数据令牌 + 匿名 `curl` 下载）均通过。注：本机匿名运行 `LandBar.Updates.Tests -- --live` 触发 GitHub IP 匿名限流（`403`）。
+  - 本机零重装热更新验收：已安装的 `LandBar.exe`（`0.9.0.0`，重启后 `PID 11716`）与 Appx `LandBar.Desktop_0.9.0.0_neutral__yem28m41aq9aj` 保持原样未改动；通过已安装的 `LandBar.Plugins.dll` 完成 `screen-layout` `1.0.0 → 1.1.0` 原位升级（`modified=False`，备份位于 `PluginBackups/screen-layout-1.0.0-ae94c692f52143eebbb1a8a4868874ba`，收据 `5189ACB2135A50D3A4269C5E7D8C830B43AF57B72454D504C7F762540886427C`），验证界面包含 `模式：聚焦` 与 `智能排布`，`settings.json` 写入 `PluginPackVersion=0.9.1`，重启后子进程 `powershell.exe`（`PID 5932`）运行正常且 `diagnostics.log` 无新增错误。
+- **当前工作**：`阶段 3 [已完成]` —— 本轮 `screen-layout v1.1.0` / `plugins-v0.9.1` 开发、发布与本机热更新验收已全部闭环。
+- **下一步**：可在日常桌面场景实测四大剧本、多屏分流与 30 秒习惯记忆效果；后续下一版主程序发布时将自动携带本轮改动并使用高于 `0.9.1` 的版本号。
 - **明确排除项**：暂不引入快速大模型窗口标题意图识别；全部判断仅基于本地进程名、窗口类名、标题特征、前台切换序列与用户微调习惯，不截屏、不上传窗口信息。
 
 ## 已确认的关键设计与技术取舍
