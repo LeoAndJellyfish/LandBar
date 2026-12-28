@@ -445,8 +445,13 @@ public partial class MainWindow : Window
                 var transform = (ScaleTransform)bars[i].RenderTransform;
                 transform.BeginAnimation(ScaleTransform.ScaleYProperty, null);
                 transform.ScaleY = playing ? 0.55 : 0.2;
-                if (animate) transform.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(410 + i * 115))
-                    { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, BeginTime = TimeSpan.FromMilliseconds(i * 130), EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } });
+                if (animate)
+                {
+                    var animation = new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(410 + i * 115))
+                        { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, BeginTime = TimeSpan.FromMilliseconds(i * 130), EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+                    Timeline.SetDesiredFrameRate(animation, 15);
+                    transform.BeginAnimation(ScaleTransform.ScaleYProperty, animation);
+                }
             }
         }
     }

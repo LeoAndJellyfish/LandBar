@@ -8,8 +8,9 @@ public partial class App : System.Windows.Application
     private Mutex? _instance;
     protected override async void OnStartup(StartupEventArgs e)
     {
-        System.Windows.Media.RenderOptions.ProcessRenderMode = e.Args.Contains("--software-rendering")
-            ? System.Windows.Interop.RenderMode.SoftwareOnly : System.Windows.Interop.RenderMode.Default;
+        System.Windows.Media.RenderOptions.ProcessRenderMode =
+            e.Args.Contains("--software-rendering") || (!e.Args.Contains("--hardware-rendering") && Services.AppSettings.Load().SoftwareRendering)
+                ? System.Windows.Interop.RenderMode.SoftwareOnly : System.Windows.Interop.RenderMode.Default;
         base.OnStartup(e);
         if (e.Args.Contains("--test-toast") || e.Args.Contains("--clear-test-toast"))
         {

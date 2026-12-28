@@ -14,8 +14,11 @@ namespace LandBar.Services;
 /// </summary>
 public sealed class WindowsNotificationSource : IDisposable
 {
+    private readonly record struct KnownNotification(long CreationUtcTicks, string AppId, string AppName, string Signature);
+
     private readonly CancellationTokenSource _stop = new();
-    private readonly Dictionary<uint, string> _known = new();
+    private readonly Dictionary<uint, KnownNotification> _known = new();
+    private readonly Dictionary<string, string> _appDisplayNames = new(StringComparer.OrdinalIgnoreCase);
     private UserNotificationListener? _listener;
     private bool _hasBaseline;
     private int _running;
@@ -63,7 +66,7 @@ public sealed class WindowsNotificationSource : IDisposable
         {
             while (!token.IsCancellationRequested)
             {
-                var retryDelay = TimeSpan.FromSeconds(1);
+                var retryDelay = TimeSpan.FromMilliseconds(2500);
                 try
                 {
                     _listener ??= UserNotificationListener.Current;
@@ -74,6 +77,7 @@ public sealed class WindowsNotificationSource : IDisposable
                         // Re-granting permission starts a fresh baseline rather than replaying history.
                         _hasBaseline = false;
                         _known.Clear();
+                        _appDisplayNames.Clear();
                         ErrorDetail = null;
                         SetStatus(DescribeAccess(access));
                         retryDelay = TimeSpan.FromSeconds(3);
@@ -96,11 +100,43 @@ public sealed class WindowsNotificationSource : IDisposable
                                     .Where(value => !string.IsNullOrWhiteSpace(value))
                                     .Select(value => value!)
                                     .ToArray() ?? [];
-                                var appId = notification.AppInfo?.AppUserModelId ?? "";
-                                var appName = notification.AppInfo?.DisplayInfo?.DisplayName ?? "Windows";
-                                var signature = $"{notification.CreationTime.UtcTicks}\n{appId}\n{string.Join('\n', text)}";
-                                var changed = !_known.TryGetValue(notification.Id, out var previous) || previous != signature;
-                                _known[notification.Id] = signature;
+                                var creationUtcTicks = notification.CreationTime.UtcTicks;
+                                string appId;
+                                string appName;
+                                string? previousSignature = null;
+                                // Reuse cached AppInfo metadata so unchanged toasts never re-query DisplayInfo.DisplayName over ALPC.
+                                if (_known.TryGetValue(notification.Id, out var previous) && previous.CreationUtcTicks == creationUtcTicks)
+                                {
+                                    appId = previous.AppId;
+                                    appName = previous.AppName;
+                                    previousSignature = previous.Signature;
+                                }
+                                else
+                                {
+                                    var appInfo = notification.AppInfo;
+                                    appId = appInfo?.AppUserModelId ?? "";
+                                    if (!string.IsNullOrEmpty(appId) && _appDisplayNames.TryGetValue(appId, out var cachedName))
+                                    {
+                                        appName = cachedName;
+                                    }
+                                    else
+                                    {
+                                        var displayName = appInfo?.DisplayInfo?.DisplayName;
+                                        if (!string.IsNullOrEmpty(displayName))
+                                        {
+                                            appName = displayName;
+                                            if (!string.IsNullOrEmpty(appId))
+                                                _appDisplayNames[appId] = displayName;
+                                        }
+                                        else
+                                        {
+                                            appName = "Windows";
+                                        }
+                                    }
+                                }
+                                var signature = $"{creationUtcTicks}\n{appId}\n{string.Join('\n', text)}";
+                                var changed = previousSignature is null || previousSignature != signature;
+                                _known[notification.Id] = new KnownNotification(creationUtcTicks, appId, appName, signature);
                                 bool selfTest = text.FirstOrDefault() == "LandBar 通知测试";
                                 if (!_hasBaseline || !changed || text.Length == 0 ||
                                     (!selfTest && (appName.Equals("LandBar", StringComparison.OrdinalIgnoreCase) ||
@@ -110,7 +146,7 @@ public sealed class WindowsNotificationSource : IDisposable
                                 var body = text.Length > 1 ? string.Join("\n", text.Skip(1)) : text[0];
                                 // Some messengers update an existing toast while retaining ID and CreationTime.
                                 var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature)))[..16];
-                                Emit(new IslandEvent($"toast:{notification.Id}:{notification.CreationTime.UtcTicks}:{revision}",
+                                Emit(new IslandEvent($"toast:{notification.Id}:{creationUtcTicks}:{revision}",
                                     IslandEventKind.Notification, appName, title, body,
                                     notification.CreationTime, appId));
                             }

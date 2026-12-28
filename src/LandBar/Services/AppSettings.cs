@@ -26,6 +26,7 @@ public sealed class AppSettings
     public bool PrimaryScreen { get; set; } = true;
     public string? ScreenDeviceName { get; set; }
     public int TopOffset { get; set; } = 12;
+    public bool SoftwareRendering { get; set; } = true;
     public bool OnboardingComplete { get; set; }
     private static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LandBar");
     public static AppSettings Load()
