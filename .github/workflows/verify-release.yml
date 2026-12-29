@@ -9,7 +9,7 @@ on:
       tag:
         description: Published application or plugin tag (vX.Y.Z or plugins-vX.Y.Z)
         required: true
-        default: v0.9.3
+        default: v0.9.4
         type: string
 
 permissions:
