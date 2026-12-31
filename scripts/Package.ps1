@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidatePattern('^v?\d+\.\d+\.\d+$')][string]$Version,
     [string]$OutputDirectory = 'releases',
@@ -50,13 +50,26 @@ function New-ReleaseArchive([string]$Destination, [string]$Name, [string]$Root, 
     return "$digest  $Name"
 }
 
+function Find-InnoSetupCompiler {
+    $fromPath = Get-Command iscc -ErrorAction SilentlyContinue
+    if ($fromPath) { return $fromPath.Source }
+    foreach ($candidate in @(
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+    )) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { return $candidate }
+    }
+    throw 'Inno Setup 6 (ISCC.exe) is required to build the Windows installer executable.'
+}
+
 function Write-ReleaseFiles([string]$PluginSource, [string]$ApplicationRoot) {
     $stage = Join-Path $releasePath ('.package-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory $stage | Out-Null
     $appName = "LandBar-v$Version-win-x64.zip"
     $packName = "LandBar-plugins-v$Version.zip"
+    $installerName = "LandBar-Setup-v$Version.exe"
     $tag = if ($ApplicationRoot) { "v$Version" } else { "plugins-v$Version" }
-    $outputs = if ($ApplicationRoot) { @($appName, $packName, 'SHA256SUMS.txt') } else { @($packName, 'SHA256SUMS.txt') }
+    $outputs = if ($ApplicationRoot) { @($appName, $packName, $installerName, 'SHA256SUMS.txt') } else { @($packName, 'SHA256SUMS.txt') }
     try {
         $checksums = @()
         if ($ApplicationRoot) {
@@ -65,6 +78,16 @@ function Write-ReleaseFiles([string]$PluginSource, [string]$ApplicationRoot) {
             $checksums += New-ReleaseArchive $stage $appName $ApplicationRoot $files
         }
         $checksums += New-ReleaseArchive $stage $packName $PluginSource $approvedExampleFiles 'app/PluginExamples/'
+        if ($ApplicationRoot) {
+            $iscc = Find-InnoSetupCompiler
+            $issPath = Join-Path $workspacePath 'installer\LandBar.iss'
+            & $iscc /Q "/DMyAppVersion=$Version" "/DPayloadDir=$ApplicationRoot" "/DOutputDir=$stage" $issPath
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE." }
+            $installerPath = Join-Path $stage $installerName
+            if (-not (Test-Path -LiteralPath $installerPath)) { throw "Installer output missing: $installerPath" }
+            $installerDigest = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksums += "$installerDigest  $installerName"
+        }
         & python (Join-Path $PSScriptRoot 'Verify-Release.py') --tag $tag --plugin-pack (Join-Path $stage $packName)
         if ($LASTEXITCODE -ne 0) { throw 'Plugin pack validation failed.' }
         [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), ($checksums -join "`n") + "`n", [Text.UTF8Encoding]::new($false))

@@ -33,4 +33,4 @@ Windows x64 自包含发布包携带 Microsoft .NET 与 Windows Desktop Runtime�
 
 发布包在 `third_party/windows-sdk/` 附同一许可文件；恢复所得的实际包版本与元数据随发布清单保留。
 
-各组件的权利与使用条件依据随附许可文件执行。本文件列明第三方组件及其来源，LandBar 项目自身的许可需单独声明。
+各组件的权利与使用条件依据随附许可文件执行。本文件列明第三方组件及其来源，LandBar 项目自身依据 [MIT 许可](LICENSE) 发布。

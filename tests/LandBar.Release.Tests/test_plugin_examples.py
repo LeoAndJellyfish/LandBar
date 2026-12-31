@@ -195,10 +195,15 @@ class PluginArchiveChecks(unittest.TestCase):
 
 class ReleaseAssetChecks(unittest.TestCase):
     def test_archive_sets_by_tag(self):
-        self.assertEqual(((0, 8, 2), "LandBar-v0.8.2-win-x64.zip", None), VERIFY.release_archives("v0.8.2"))
-        self.assertEqual((CURRENT, "LandBar-v0.9.0-win-x64.zip", "LandBar-plugins-v0.9.0.zip"),
+        self.assertEqual(((0, 8, 2), "LandBar-v0.8.2-win-x64.zip", None, None), VERIFY.release_archives("v0.8.2"))
+        self.assertEqual((CURRENT, "LandBar-v0.9.0-win-x64.zip", "LandBar-plugins-v0.9.0.zip", None),
                          VERIFY.release_archives("v0.9.0"))
-        self.assertEqual(((0, 9, 1), None, "LandBar-plugins-v0.9.1.zip"), VERIFY.release_archives("plugins-v0.9.1"))
+        self.assertEqual(((0, 9, 4), "LandBar-v0.9.4-win-x64.zip", "LandBar-plugins-v0.9.4.zip", None),
+                         VERIFY.release_archives("v0.9.4"))
+        self.assertEqual(((0, 9, 5), "LandBar-v0.9.5-win-x64.zip", "LandBar-plugins-v0.9.5.zip", "LandBar-Setup-v0.9.5.exe"),
+                         VERIFY.release_archives("v0.9.5"))
+        self.assertEqual(((0, 9, 1), None, "LandBar-plugins-v0.9.1.zip", None), VERIFY.release_archives("plugins-v0.9.1"))
+        self.assertEqual(((0, 9, 5), None, "LandBar-plugins-v0.9.5.zip", None), VERIFY.release_archives("plugins-v0.9.5"))
         for bad in ("plugins-v0.8.2", "0.9.0", "plugins-v0.9.0-beta", "v0.09.0", "v0.9.65536"):
             with self.subTest(tag=bad), self.assertRaises(ValueError):
                 VERIFY.release_archives(bad)
@@ -243,6 +248,91 @@ class ReleaseAssetChecks(unittest.TestCase):
             self.assertEqual(1, VERIFY.main())
             report = json.loads(Path(output, "verification.json").read_text(encoding="utf-8"))
             self.assertIn("Published checksum", report["error"])
+
+    def test_app_release_verifier_accepts_32bit_inno_installer_pe(self):
+        repo, tag, commit = "test/LandBar", "v0.9.5", "b" * 40
+        app_name = "LandBar-v0.9.5-win-x64.zip"
+        pack_name = "LandBar-plugins-v0.9.5.zip"
+        installer_name = "LandBar-Setup-v0.9.5.exe"
+        plugins = fixture()
+        pack = archive_bytes(plugins)
+        x64_exe = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\x00\x00" + (0x8664).to_bytes(2, "little")
+        inno_exe = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\x00\x00" + (0x014C).to_bytes(2, "little")
+        manifest = b'<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"><Identity Name="LandBar.Desktop" Version="0.9.5.0" /></Package>'
+        app_files = {
+            **plugins,
+            "app/LandBar.exe": x64_exe,
+            "app/LandBar.dll": b"dll",
+            "app/LandBar.Core.dll": b"dll",
+            "app/LandBar.Plugins.dll": b"dll",
+            "app/coreclr.dll": b"dll",
+            "app/hostfxr.dll": b"dll",
+            "app/PresentationFramework.dll": b"dll",
+            "app/System.Windows.Forms.dll": b"dll",
+            "app/LandBar.deps.json": json.dumps({"libraries": {
+                "runtimepack.Microsoft.NETCore.App.Runtime.win-x64/10.0.0": {},
+                "runtimepack.Microsoft.WindowsDesktop.App.Runtime.win-x64/10.0.0": {},
+            }}).encode(),
+            "app/LandBar.runtimeconfig.json": b"{}",
+            "app/Assets/Fonts/OFL.txt": b"ofl",
+            "app/Assets/Fonts/README.md": b"readme",
+            "LandBar.identity.msix": archive_bytes({"AppxManifest.xml": manifest}),
+            "identity/AppxManifest.xml": manifest,
+            "Install.ps1": b"#",
+            "Start.ps1": b"#",
+            "Uninstall.ps1": b"#",
+            "安装并启动.cmd": b"@echo off",
+            "启动.cmd": b"@echo off",
+            "卸载.cmd": b"@echo off",
+            "README.md": b"# LandBar",
+            "THIRD_PARTY_NOTICES.md": b"# notices",
+            "docs/installation.md": b"# install",
+            "docs/development.md": b"# dev",
+            "docs/plugins.md": b"# plugins",
+            "docs/images/hero.svg": b"<svg/>",
+            "third_party/dotnet/COMPONENTS.txt": b"ok",
+            "third_party/dotnet/Microsoft.NETCore.App.Runtime.win-x64/10.0.0/LICENSE.TXT": b"mit",
+            "third_party/dotnet/Microsoft.NETCore.App.Runtime.win-x64/10.0.0/THIRD-PARTY-NOTICES.TXT": b"notices",
+            "third_party/dotnet/Microsoft.WindowsDesktop.App.Runtime.win-x64/10.0.0/LICENSE.TXT": b"mit",
+            "third_party/windows-sdk/sdk_license.rtf": b"{\\rtf1 " + b"a" * 10050,
+        }
+        app = archive_bytes(app_files)
+        files = {app_name: app, pack_name: pack, installer_name: inno_exe}
+        checksum_text = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items())
+        files["SHA256SUMS.txt"] = checksum_text.encode()
+        release = {"tag_name": tag, "draft": False, "prerelease": False, "target_commitish": commit,
+                   "html_url": "https://github.com/test/LandBar/releases", "id": 2, "assets": [
+                       {"name": key, "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                        "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{key}"}
+                       for key, data in files.items()]}
+
+        def api(request, timeout):
+            data = release if "/releases/" in request.full_url else {"private": False, "sha": commit}
+            return io.BytesIO(json.dumps(data).encode())
+
+        def download(command, **kwargs):
+            Path(command[-2]).write_bytes(files[command[-1].split("/")[-1]])
+            return subprocess.CompletedProcess(command, 0)
+
+        with TemporaryDirectory() as output, mock.patch.object(VERIFY.urllib.request, "urlopen", api), \
+                mock.patch.object(VERIFY.subprocess, "run", download), mock.patch("builtins.print"), \
+                mock.patch.object(sys, "argv", ["verify", "--repository", repo, "--tag", tag, "--output", output]):
+            self.assertEqual(0, VERIFY.main())
+            report = json.loads(Path(output, "verification.json").read_text(encoding="utf-8"))
+            self.assertEqual(hashlib.sha256(inno_exe).hexdigest(), report["installerSha256"])
+            bad_exe = b"not-a-pe-file"
+            files[installer_name] = bad_exe
+            files["SHA256SUMS.txt"] = "".join(
+                f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+                for name, data in files.items() if name != "SHA256SUMS.txt"
+            ).encode()
+            for asset in release["assets"]:
+                data = files[asset["name"]]
+                asset["size"] = len(data)
+                asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+            self.assertEqual(1, VERIFY.main())
+            report = json.loads(Path(output, "verification.json").read_text(encoding="utf-8"))
+            self.assertIn("valid Windows PE executable", report["error"])
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 required for packaging")
     def test_plugins_only_build_is_independent_of_app_version_and_excludes_local_files(self):

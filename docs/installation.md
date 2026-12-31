@@ -12,6 +12,20 @@
 
 ## 首次安装
 
+### 方式一：安装器（推荐）
+
+1. 打开 [最新 Release](https://github.com/LeoAndJellyfish/LandBar/releases/latest)，下载 `LandBar-Setup-vX.Y.Z.exe` 并运行。默认安装至 `%LOCALAPPDATA%\Programs\LandBar`，无需管理员权限，并创建开始菜单快捷方式和卸载项。
+2. 也可在 WinGet 清单合入后通过命令行安装：
+
+```powershell
+winget install LeoAndJellyfish.LandBar
+```
+
+3. 若已开启 Windows 开发者模式，安装器会自动完成应用身份注册；未开启时安装器会干净跳过身份注册（不会报错或弹窗），启用开发者模式后可在安装目录运行 `安装并启动.cmd` 补全注册，以获取通知访问权限。
+4. 右键胶囊或单击托盘中的 **LandBar**，进入“控制中心 → 设置”，授予通知访问权限。
+
+### 方式二：便携 ZIP
+
 1. 打开 [最新 Release](https://github.com/LeoAndJellyfish/LandBar/releases/latest)，下载 Windows x64 ZIP。
 2. 完整解压至长期保留的目录，例如 `D:\Apps\LandBar`。保留 `app`、`identity` 和启动／安装脚本之间的目录关系。
 3. 在 Windows 设置中搜索“开发者模式”，按系统提示手动开启。安装脚本会检查该状态。
@@ -48,11 +62,12 @@
 
 ## 验证下载文件
 
-Release 同时提供 ZIP 和 `SHA256SUMS.txt`。在 PowerShell 中计算文件哈希，与同次 Release 的校验记录比较：
+Release 同时提供安装器、ZIP 和 `SHA256SUMS.txt`。在 PowerShell 中计算文件哈希，与同次 Release 的校验记录比较：
 
 ```powershell
-Get-FileHash .\LandBar-v0.9.0-win-x64.zip -Algorithm SHA256
-Get-FileHash .\LandBar-plugins-v0.9.0.zip -Algorithm SHA256
+Get-FileHash .\LandBar-Setup-v0.9.5.exe -Algorithm SHA256
+Get-FileHash .\LandBar-v0.9.5-win-x64.zip -Algorithm SHA256
+Get-FileHash .\LandBar-plugins-v0.9.5.zip -Algorithm SHA256
 ```
 
 文件名应对应实际下载的版本。
@@ -91,7 +106,9 @@ v0.6.0 的侧边插件必须声明支持位置。已安装的旧版像素伙伴�
 
 ## 卸载
 
-从托盘菜单退出程序，然后运行解压目录的 `卸载.cmd`。脚本移除 LandBar 应用身份和登录启动项，保留程序文件与显示设置。卸载完成后可自行删除解压目录；清理个人设置时再处理 `%LOCALAPPDATA%\LandBar`。
+使用安装器安装时，可在 Windows“设置 → 应用 → 已安装的应用”或运行安装目录的 `unins000.exe` 卸载；卸载会自动移除应用身份和登录启动项，并保留 `%LOCALAPPDATA%\LandBar` 中的个人设置。
+
+使用便携 ZIP 时，从托盘菜单退出程序，然后运行解压目录的 `卸载.cmd`。脚本移除 LandBar 应用身份和登录启动项，保留程序文件与显示设置。卸载完成后可自行删除解压目录；清理个人设置时再处理 `%LOCALAPPDATA%\LandBar`。
 
 ## 签名分发
 

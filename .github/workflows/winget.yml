@@ -1,0 +1,46 @@
+name: Publish to WinGet
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to submit to WinGet (e.g. v0.9.5)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winget-${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish-winget:
+    name: Submit to WinGet
+    if: github.event_name == 'workflow_dispatch' || (!github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v'))
+    runs-on: windows-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: Check WinGet token
+        id: check-token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        shell: pwsh
+        run: |
+          $configured = -not [string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)
+          "configured=$($configured.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if (-not $configured) {
+            Write-Host 'WINGET_TOKEN secret is not configured; skipping automated WinGet submission.'
+          }
+      - name: Publish WinGet package
+        if: steps.check-token.outputs.configured == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: LeoAndJellyfish.LandBar
+          release-tag: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+          installers-regex: 'LandBar-Setup-v.*\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

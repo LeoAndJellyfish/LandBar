@@ -17,12 +17,13 @@ import zipfile
 
 
 PLUGIN_PACK_VERSION = (0, 9, 0)
+INSTALLER_VERSION = (0, 9, 5)
 PLUGIN_PACK_LIMIT = 2 * 1024 * 1024
 VERSION = r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}"
 
 
 def release_archives(tag):
-    """A stable app release includes a pack from v0.9.0. A plugins-v tag ships just the pack."""
+    """A stable app release includes a pack from v0.9.0 and an installer from v0.9.5. A plugins-v tag ships just the pack."""
     match = re.fullmatch(rf"(plugins-)?v({VERSION})", tag)
     if not match:
         raise ValueError("Version tag format")
@@ -31,7 +32,8 @@ def release_archives(tag):
         raise ValueError("Version tag range")
     app = None if match[1] else f"LandBar-v{match[2]}-win-x64.zip"
     pack = f"LandBar-plugins-v{match[2]}.zip" if version >= PLUGIN_PACK_VERSION else None
-    return version, app, pack
+    installer = f"LandBar-Setup-v{match[2]}.exe" if (not match[1] and version >= INSTALLER_VERSION) else None
+    return version, app, pack, installer
 
 
 def parse_checksums(text, expected):
@@ -150,7 +152,7 @@ def main():
             raise ValueError(name)
 
     if args.plugin_pack:
-        version, app_name, pack_name = release_archives(args.tag)
+        version, app_name, pack_name, _installer_name = release_archives(args.tag)
         check("Plugin pack filename", args.plugin_pack.name == pack_name)
         verify_plugin_pack(args.plugin_pack, version, check, args.plugin_pack.with_name(app_name) if app_name else None)
         return 0
@@ -193,8 +195,10 @@ def main():
         check(f"Download length for {filename}", destination.stat().st_size == asset["size"],
               {"expected": asset["size"], "actual": destination.stat().st_size})
         asset_digest = asset.get("digest") or ""
-        if version >= PLUGIN_PACK_VERSION and filename.endswith(".zip"):
-            # The desktop updater uses the release API digest before offering an archive to the user.
+        if (version >= PLUGIN_PACK_VERSION and filename.endswith(".zip")) or (
+            version >= INSTALLER_VERSION and filename.endswith(".exe")
+        ):
+            # The desktop updater and WinGet manifests rely on the release API SHA256 digest.
             check(f"GitHub publishes a SHA256 digest for {filename}", re.fullmatch("sha256:[a-fA-F0-9]{64}", asset_digest))
         if asset_digest.startswith("sha256:"):
             check(f"GitHub asset digest for {filename}", digest(destination) == asset_digest[7:].lower())
@@ -202,7 +206,7 @@ def main():
 
     try:
         check("Repository format", bool(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository)))
-        version, archive_name, pack_name = release_archives(args.tag)
+        version, archive_name, pack_name, installer_name = release_archives(args.tag)
         if args.expected_commit:
             check("Expected commit format", bool(re.fullmatch(r"[0-9a-fA-F]{40}", args.expected_commit)))
         repository = api(f"repos/{args.repository}")
@@ -219,7 +223,7 @@ def main():
         report.update({"releaseUrl": release["html_url"], "tagCommit": tagged,
                        "targetCommit": target_commit, "releaseId": release["id"]})
         assets = {asset["name"]: asset for asset in release["assets"]}
-        archives = {name for name in (archive_name, pack_name) if name}
+        archives = {name for name in (archive_name, pack_name, installer_name) if name}
         check("Expected release asset set", len(assets) == len(release["assets"]) and
               set(assets) == archives | {"SHA256SUMS.txt"}, sorted(assets))
         check("Checksum file has a bounded size", 0 < assets["SHA256SUMS.txt"]["size"] < 64 * 1024)
@@ -237,6 +241,20 @@ def main():
             pack_path = checked_download(pack_name, PLUGIN_PACK_LIMIT)
             verify_plugin_pack(pack_path, version, check, archive_path)
             report.update({"pluginPackBytes": pack_path.stat().st_size, "pluginPackSha256": expected_hashes[pack_name]})
+        if installer_name:
+            installer_path = checked_download(installer_name, 512 * 1024 * 1024)
+            with installer_path.open("rb") as stream:
+                dos_header = stream.read(64)
+                pe_offset = int.from_bytes(dos_header[60:64], "little") if len(dos_header) >= 64 else -1
+                pe_signature = b""
+                if pe_offset >= 0:
+                    stream.seek(pe_offset)
+                    pe_signature = stream.read(4)
+            check("Installer is a valid Windows PE executable",
+                  dos_header[:2] == b"MZ" and pe_signature == b"PE\x00\x00")
+            report.update({"installerBytes": installer_path.stat().st_size,
+                           "installerSha256": expected_hashes[installer_name],
+                           "installerDownloadUrl": assets[installer_name]["browser_download_url"]})
         if not archive_path:
             report["passed"] = True
             return 0
@@ -313,7 +331,7 @@ def main():
     finally:
         (output / "verification.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({key: report.get(key) for key in
-                          ("passed", "tag", "tagCommit", "sha256", "archiveBytes", "pluginPackSha256", "error")},
+                          ("passed", "tag", "tagCommit", "sha256", "archiveBytes", "pluginPackSha256", "installerSha256", "error")},
                          ensure_ascii=False))
     return 0 if report["passed"] else 1
 

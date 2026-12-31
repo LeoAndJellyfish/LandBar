@@ -38,6 +38,14 @@ jobs:
           if (-not (Test-Path -LiteralPath "docs/releases/$($env:RELEASE_TAG).md")) { throw 'Release notes are missing.' }
       - name: Tests and application build
         run: ./scripts/Test.ps1
+      - name: Ensure Inno Setup is installed
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and
+              -not (Test-Path "${env:ProgramFiles}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to install Inno Setup.' }
+          }
       - name: Package
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -49,6 +57,7 @@ jobs:
           path: |
             artifacts/release/LandBar-v*-win-x64.zip
             artifacts/release/LandBar-plugins-v*.zip
+            artifacts/release/LandBar-Setup-v*.exe
             artifacts/release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
@@ -90,5 +99,34 @@ jobs:
           fi
           # A rerun may repair this workflow's unpublished draft. Published releases are immutable here.
           gh release upload "$RELEASE_TAG" "release-assets/LandBar-$RELEASE_TAG-win-x64.zip" \
-            "release-assets/LandBar-plugins-$RELEASE_TAG.zip" release-assets/SHA256SUMS.txt --clobber
+            "release-assets/LandBar-plugins-$RELEASE_TAG.zip" \
+            "release-assets/LandBar-Setup-$RELEASE_TAG.exe" \
+            release-assets/SHA256SUMS.txt --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest
+
+  publish-winget:
+    name: Submit to WinGet
+    needs: publish
+    runs-on: windows-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: Check WinGet token
+        id: check-token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        shell: pwsh
+        run: |
+          $configured = -not [string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)
+          "configured=$($configured.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if (-not $configured) {
+            Write-Host 'WINGET_TOKEN secret is not configured; skipping automated WinGet submission.'
+          }
+      - name: Publish WinGet package
+        if: steps.check-token.outputs.configured == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: LeoAndJellyfish.LandBar
+          release-tag: ${{ github.ref_name }}
+          installers-regex: 'LandBar-Setup-v.*\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

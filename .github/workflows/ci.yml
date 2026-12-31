@@ -32,6 +32,14 @@ jobs:
           global-json-file: global.json
       - name: Tests and application build
         run: ./scripts/Test.ps1
+      - name: Ensure Inno Setup is installed
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and
+              -not (Test-Path "${env:ProgramFiles}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to install Inno Setup.' }
+          }
       - name: Package the self-contained application
         run: ./scripts/Package.ps1 -OutputDirectory artifacts/ci-release
       - name: Upload validated package
@@ -41,6 +49,7 @@ jobs:
           path: |
             artifacts/ci-release/LandBar-v*-win-x64.zip
             artifacts/ci-release/LandBar-plugins-v*.zip
+            artifacts/ci-release/LandBar-Setup-v*.exe
             artifacts/ci-release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
